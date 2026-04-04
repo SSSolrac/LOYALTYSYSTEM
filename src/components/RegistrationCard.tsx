@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ensureWelcomePackage, uploadRegistrationProfilePhoto } from '../app/lib/loyalty-supabase';
 import { applyReferralCodeForSignup, validateReferralCode } from '../app/lib/member-lifecycle';
+import { ensureMemberNotification } from '../app/lib/notifications';
 import { CalendarDatePicker } from './calendar-date-picker';
 import {
   isCustomerDemoAuthEnabled,
@@ -243,6 +244,25 @@ export function RegistrationCard() {
         });
         if (!referral.applied) {
           successMessage = `${successMessage} Note: your referral code was invalid or not applicable.`;
+        } else {
+          await Promise.all([
+            ensureMemberNotification({
+              memberId: String(memberRecord.member_number),
+              channel: 'push',
+              subject: 'Referral Reward Received',
+              message: `Your referral signup bonus of ${referral.refereePoints} points has been credited.`,
+              isTransactional: true,
+            }),
+            referral.referrerMemberId
+              ? ensureMemberNotification({
+                  memberId: referral.referrerMemberId,
+                  channel: 'push',
+                  subject: 'Referral Reward Received',
+                  message: `A friend completed signup using your code. ${referral.referrerPoints} points have been credited.`,
+                  isTransactional: true,
+                })
+              : Promise.resolve({ queued: false as const }),
+          ]);
         }
       }
 

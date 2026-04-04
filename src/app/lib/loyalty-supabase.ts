@@ -2,6 +2,7 @@ import { supabase } from "../../utils/supabase/client";
 import type { EarnOpportunity, MemberData, Reward, Transaction } from "../types/loyalty";
 import { getCurrentCustomerSession } from "../auth/auth";
 import { clearPendingEmailAlias } from "../auth/customer-auth";
+import { queueMemberNotification } from "./notifications";
 import {
   DEFAULT_TIER_RULES,
   monthKey,
@@ -11,6 +12,7 @@ import {
   type SupportedTier,
   type TierRule,
 } from "./loyalty-engine";
+import { claimBirthdayReward, loadBirthdayRewardSettings, shouldAutoCreditBirthdayReward } from "./member-lifecycle";
 import { loadMemberBadgeProgress } from "./promotions";
 
 type AnyRecord = Record<string, any>;
@@ -132,6 +134,77 @@ async function insertLoyaltyTransaction(payload: AnyRecord): Promise<void> {
 const WELCOME_PACKAGE_REASON = "Welcome Package Bonus";
 const WELCOME_PACKAGE_POINTS = 100;
 
+async function ensureWelcomePackageNotification(member: AnyRecord, memberPk: { key: string; value: any }) {
+  const existingNotification = await supabase
+    .from("notification_outbox")
+    .select("id")
+    .eq("member_id", Number(memberPk.value))
+    .eq("channel", "email")
+    .eq("subject", "Welcome to GREENOVATE Rewards")
+    .limit(1)
+    .maybeSingle();
+  if (existingNotification.error) throw existingNotification.error;
+
+  if (!existingNotification.data?.id) {
+    await queueMemberNotification({
+      memberId: String(member.member_number || memberPk.value),
+      channel: "email",
+      subject: "Welcome to GREENOVATE Rewards",
+      message: `Hi ${String(member.first_name || "Member")}, welcome to GREENOVATE Rewards! Your Member ID is ${String(member.member_number || "Pending ID")}. Program basics: earn points on purchases, redeem rewards in-app, and monitor expiry alerts in your dashboard.`,
+      isTransactional: true,
+    });
+  }
+}
+
+async function ensureMemberTransactionNotification(input: {
+  member: AnyRecord;
+  memberPk: { key: string; value: any };
+  subject: string;
+  message: string;
+}) {
+  const existingNotification = await supabase
+    .from("notification_outbox")
+    .select("id")
+    .eq("member_id", Number(input.memberPk.value))
+    .eq("channel", "push")
+    .eq("subject", input.subject)
+    .eq("message", input.message)
+    .limit(1)
+    .maybeSingle();
+  if (existingNotification.error) throw existingNotification.error;
+
+  if (!existingNotification.data?.id) {
+    await queueMemberNotification({
+      memberId: String(input.member.member_number || input.memberPk.value),
+      channel: "push",
+      subject: input.subject,
+      message: input.message,
+      isTransactional: true,
+    });
+  }
+}
+
+async function queueCampaignBonusNotification(input: {
+  member: AnyRecord;
+  memberPk: { key: string; value: any };
+  bonusPointsAdded: number;
+  appliedCampaigns: PurchaseCampaignBonus[];
+}) {
+  if (input.bonusPointsAdded <= 0 || input.appliedCampaigns.length === 0) return;
+
+  const campaignNames = input.appliedCampaigns
+    .map((campaign) => campaign.campaign_name)
+    .filter(Boolean)
+    .join(", ");
+
+  await ensureMemberTransactionNotification({
+    member: input.member,
+    memberPk: input.memberPk,
+    subject: "Campaign Bonus Applied",
+    message: `Hi ${String(input.member.first_name || "Member")}, you received ${input.bonusPointsAdded} bonus points from ${campaignNames}.`,
+  });
+}
+
 export type EarningRule = {
   tier_label: SupportedTier;
   peso_per_point: number;
@@ -158,7 +231,10 @@ async function grantWelcomePackageForMember(member: AnyRecord, memberPk: { key: 
   const existingWelcome = ((existingWelcomeRes.data || []) as AnyRecord[]).find(
     (row) => getTransactionNote(row) === WELCOME_PACKAGE_REASON
   );
-  if (existingWelcome) return { granted: false, pointsAdded: 0 };
+  if (existingWelcome) {
+    await ensureWelcomePackageNotification(member, memberPk);
+    return { granted: false, pointsAdded: 0 };
+  }
 
   const rules = await fetchTierRules();
 
@@ -180,6 +256,8 @@ async function grantWelcomePackageForMember(member: AnyRecord, memberPk: { key: 
   const newTier = normalizeTierLabel(
     String(refreshedMemberRes.data?.tier ?? resolveTier(newBalance, rules))
   ) as SupportedTier;
+
+  await ensureWelcomePackageNotification(member, memberPk);
 
   return { granted: true, pointsAdded: WELCOME_PACKAGE_POINTS, newBalance, newTier };
 }
@@ -408,6 +486,30 @@ async function refreshMemberBadges(memberId: number) {
   }
 }
 
+async function queueNewBadgeNotifications(input: {
+  member: AnyRecord;
+  memberPk: { key: string; value: any };
+  previousEarnedBadgeIds: Set<string>;
+}) {
+  const badgeProgress = await loadMemberBadgeProgress(
+    String(input.member.member_number || input.memberPk.value),
+    String(input.member.email || "")
+  ).catch(() => []);
+
+  const newlyEarnedBadges = badgeProgress.filter(
+    (badge) => badge.isEarned && !input.previousEarnedBadgeIds.has(String(badge.badgeId))
+  );
+
+  for (const badge of newlyEarnedBadges) {
+    await ensureMemberTransactionNotification({
+      member: input.member,
+      memberPk: input.memberPk,
+      subject: "Badge unlocked",
+      message: `You earned the ${badge.badgeName} badge.`,
+    });
+  }
+}
+
 async function loadActiveFlashSaleCampaignForReward(rewardCatalogId: string | number) {
   const { data, error } = await supabase
     .from("promotion_campaigns")
@@ -459,16 +561,36 @@ export async function loadRewardsCatalog(): Promise<Reward[]> {
     .from("promotion_campaigns")
     .select("id,reward_id,flash_sale_quantity_limit,flash_sale_claimed_count,starts_at,ends_at,countdown_label,banner_title,banner_message,status")
     .eq("campaign_type", "flash_sale")
-    .in("status", ["scheduled", "active"]);
+    .neq("status", "archived");
 
   const flashSaleByReward = new Map<string, AnyRecord>();
   if (!flashSalesRes.error) {
     const now = Date.now();
     for (const row of (flashSalesRes.data || []) as AnyRecord[]) {
+      if (row.reward_id === undefined || row.reward_id === null) continue;
+
+      const rewardId = String(row.reward_id);
       const startsAt = new Date(String(row.starts_at ?? "")).getTime();
       const endsAt = new Date(String(row.ends_at ?? "")).getTime();
-      if (startsAt <= now && endsAt >= now && row.reward_id !== undefined && row.reward_id !== null) {
-        flashSaleByReward.set(String(row.reward_id), row);
+      const nextRowPriority = startsAt <= now && endsAt >= now ? 2 : startsAt > now ? 1 : 0;
+      const existing = flashSaleByReward.get(rewardId);
+
+      if (!existing) {
+        flashSaleByReward.set(rewardId, row);
+        continue;
+      }
+
+      const existingStartsAt = new Date(String(existing.starts_at ?? "")).getTime();
+      const existingEndsAt = new Date(String(existing.ends_at ?? "")).getTime();
+      const existingPriority =
+        existingStartsAt <= now && existingEndsAt >= now ? 2 : existingStartsAt > now ? 1 : 0;
+
+      const shouldReplace =
+        nextRowPriority > existingPriority ||
+        (nextRowPriority === existingPriority && endsAt > existingEndsAt);
+
+      if (shouldReplace) {
+        flashSaleByReward.set(rewardId, row);
       }
     }
   }
@@ -615,6 +737,16 @@ export async function loadMemberSnapshot(currentUser: MemberData): Promise<Parti
 
   await grantWelcomePackageForMember(member, pk);
   await processMemberExpiredPoints(pk);
+  if (
+    shouldAutoCreditBirthdayReward(
+      {
+        birthdate: String(member.birthdate || currentUser.birthdate || ""),
+      },
+      loadBirthdayRewardSettings()
+    )
+  ) {
+    await claimBirthdayReward(String(member.member_number || currentUser.memberId), String(member.email || currentUser.email));
+  }
 
   const refreshedMemberRes = await supabase
     .from("loyalty_members")
@@ -799,6 +931,13 @@ export async function awardMemberPoints(input: {
   if (!member) throw new Error("Member not found in loyalty_members.");
   const pk = getMemberPk(member);
   if (!pk) throw new Error("Member primary key is missing.");
+  const previousBadgeProgress = await loadMemberBadgeProgress(
+    String(member.member_number || input.memberIdentifier),
+    String(member.email || input.fallbackEmail || "")
+  ).catch(() => []);
+  const previousEarnedBadgeIds = new Set(
+    previousBadgeProgress.filter((badge) => badge.isEarned).map((badge) => String(badge.badgeId))
+  );
 
   let pointsToAdd = Math.max(0, Math.floor(input.points));
   let bonusPointsAdded = 0;
@@ -848,7 +987,34 @@ export async function awardMemberPoints(input: {
   }
 
   await refreshMemberBadges(Number(pk.value));
+  await queueNewBadgeNotifications({ member, memberPk: pk, previousEarnedBadgeIds });
   const { newBalance, newTier } = await readMemberBalanceSnapshot(pk, member.points_balance ?? 0);
+
+  const displayName = String(member.first_name || "Member");
+  if (input.transactionType === "PURCHASE") {
+    const totalAwarded = pointsToAdd + bonusPointsAdded;
+    const purchaseLabel = input.amountSpent !== undefined ? ` from your purchase of PHP ${Number(input.amountSpent).toFixed(2)}` : "";
+    const bonusLabel = bonusPointsAdded > 0 ? ` including ${bonusPointsAdded} campaign bonus points` : "";
+    await ensureMemberTransactionNotification({
+      member,
+      memberPk: pk,
+      subject: "Points Earned",
+      message: `Hi ${displayName}, you earned ${totalAwarded} points${purchaseLabel}${bonusLabel}.`,
+    });
+    await queueCampaignBonusNotification({
+      member,
+      memberPk: pk,
+      bonusPointsAdded,
+      appliedCampaigns,
+    });
+  } else {
+    await ensureMemberTransactionNotification({
+      member,
+      memberPk: pk,
+      subject: "Points Update",
+      message: `Hi ${displayName}, ${pointsToAdd > 0 ? `you earned ${pointsToAdd}` : `your balance changed by ${pointsToAdd}`} points. Reason: ${input.reason}.`,
+    });
+  }
 
   return {
     newBalance,
@@ -872,6 +1038,13 @@ export async function redeemMemberPoints(input: {
   if (!member) throw new Error("Member not found in loyalty_members.");
   const pk = getMemberPk(member);
   if (!pk) throw new Error("Member primary key is missing.");
+  const previousBadgeProgress = await loadMemberBadgeProgress(
+    String(member.member_number || input.memberIdentifier),
+    String(member.email || input.fallbackEmail || "")
+  ).catch(() => []);
+  const previousEarnedBadgeIds = new Set(
+    previousBadgeProgress.filter((badge) => badge.isEarned).map((badge) => String(badge.badgeId))
+  );
 
   const currentBalance = sanitizePointsBalance(member.points_balance ?? 0);
   const pointsToDeduct = Math.max(0, Math.floor(input.points));
@@ -906,7 +1079,27 @@ export async function redeemMemberPoints(input: {
   });
   if (fifoConsume.error) throw fifoConsume.error;
   await refreshMemberBadges(Number(pk.value));
+  await queueNewBadgeNotifications({ member, memberPk: pk, previousEarnedBadgeIds });
   const { newBalance, newTier } = await readMemberBalanceSnapshot(pk, currentBalance);
+
+  await ensureMemberTransactionNotification({
+    member,
+    memberPk: pk,
+    subject: input.transactionType === "GIFT" ? "Points Gifted" : "Reward Redeemed",
+    message:
+      input.transactionType === "GIFT"
+        ? `Hi ${String(member.first_name || "Member")}, you gifted ${pointsToDeduct} points. Reason: ${input.reason}.`
+        : `Hi ${String(member.first_name || "Member")}, you redeemed ${pointsToDeduct} points. Reason: ${input.reason}.`,
+  });
+
+  if (flashSaleCampaignId && input.transactionType !== "GIFT") {
+    await ensureMemberTransactionNotification({
+      member,
+      memberPk: pk,
+      subject: "Flash Sale Redemption Confirmed",
+      message: `Hi ${String(member.first_name || "Member")}, your flash sale redemption is confirmed. Reward: ${input.reason}.`,
+    });
+  }
 
   return { newBalance, newTier, pointsDeducted: pointsToDeduct };
 }

@@ -6,6 +6,7 @@ import TierHistory from "../../../components/TierHistory";
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
 import { Card } from "../../../components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../components/ui/dialog";
 import { Input } from "../../../components/ui/input";
 import { Label } from "../../../components/ui/label";
 import { Progress } from "../../../components/ui/progress";
@@ -61,6 +62,7 @@ export default function Profile() {
   const [badgeLeaderboard, setBadgeLeaderboard] = useState<BadgeLeaderboardEntry[]>([]);
   const [tierTimeline, setTierTimeline] = useState<{ id: string; old_tier: string; new_tier: string; changed_at: string; reason?: string }[]>([]);
   const [preferences, setPreferences] = useState<CommunicationPreference>({ sms: true, email: true, push: true, promotionalOptIn: true, frequency: "weekly" });
+  const [globalOptOutDialogOpen, setGlobalOptOutDialogOpen] = useState(false);
   const [tierMinimums, setTierMinimums] = useState({ Bronze: 0, Silver: 250, Gold: 750 });
   const [formData, setFormData] = useState({
     fullName: user.fullName,
@@ -214,6 +216,38 @@ export default function Profile() {
     { label: "Current Points", value: user.points.toLocaleString(), icon: Star, iconClass: "bg-purple-100 text-purple-600" },
     { label: "Lifetime Points", value: user.lifetimePoints.toLocaleString(), icon: Star, iconClass: "bg-orange-100 text-orange-600" },
   ];
+
+  const preferenceChannels = [
+    {
+      key: "sms" as const,
+      title: "SMS",
+      description: "Short-form alerts and urgent delivery messages.",
+    },
+    {
+      key: "email" as const,
+      title: "Email",
+      description: "Statements, confirmations, and long-form campaign details.",
+    },
+    {
+      key: "push" as const,
+      title: "Push",
+      description: "In-app nudges, reminders, and device notifications.",
+    },
+  ];
+
+  const handleGlobalPromotionalOpt = (checked: boolean) => {
+    if (!checked) {
+      setGlobalOptOutDialogOpen(true);
+      return;
+    }
+
+    setPreferences((prev) => ({ ...prev, promotionalOptIn: true }));
+  };
+
+  const confirmGlobalOptOut = () => {
+    setPreferences((prev) => ({ ...prev, promotionalOptIn: false }));
+    setGlobalOptOutDialogOpen(false);
+  };
 
   return (
     <div className="space-y-6">
@@ -404,12 +438,65 @@ export default function Profile() {
         {activeTab === "preferences" ? (
           <Card className="p-6">
             <h3 className="font-semibold text-gray-900 text-lg">Communication Preferences</h3>
-            <p className="text-sm text-gray-500 mt-1">Control SMS, email, push, and promotional frequency settings.</p>
-            <div className="mt-4 space-y-4">
-              <div className="flex items-center justify-between"><div><p className="font-medium">SMS notifications</p><p className="text-xs text-gray-500">Transactional updates and alerts.</p></div><Switch checked={preferences.sms} onCheckedChange={(v) => setPreferences((prev) => ({ ...prev, sms: Boolean(v) }))} /></div>
-              <div className="flex items-center justify-between"><div><p className="font-medium">Email notifications</p><p className="text-xs text-gray-500">Statements, confirmations, and updates.</p></div><Switch checked={preferences.email} onCheckedChange={(v) => setPreferences((prev) => ({ ...prev, email: Boolean(v) }))} /></div>
-              <div className="flex items-center justify-between"><div><p className="font-medium">Push notifications</p><p className="text-xs text-gray-500">In-app and device notifications.</p></div><Switch checked={preferences.push} onCheckedChange={(v) => setPreferences((prev) => ({ ...prev, push: Boolean(v) }))} /></div>
-              <div className="flex items-center justify-between"><div><p className="font-medium">Promotional messages</p><p className="text-xs text-gray-500">You can opt out; transactional messages remain enabled.</p></div><Switch checked={preferences.promotionalOptIn} onCheckedChange={(v) => setPreferences((prev) => ({ ...prev, promotionalOptIn: Boolean(v) }))} /></div>
+            <p className="text-sm text-gray-500 mt-1">Control transactional and promotional messages by channel.</p>
+
+            <div className="mt-5 rounded-2xl border border-[#ffd7dc] bg-[#fff7f8] p-5">
+              <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#c2415b]">Global promotional opt-out</p>
+                  <h4 className="mt-2 text-xl font-semibold text-gray-900">Pause all marketing messages</h4>
+                  <p className="mt-1 text-sm text-gray-600">Transactional confirmations stay on. This controls promo email, SMS, and push.</p>
+                </div>
+                <div className="rounded-2xl border border-[#ffd7dc] bg-white px-4 py-3">
+                  <div className="flex items-center gap-3">
+                    <div>
+                      <p className="text-sm font-semibold text-gray-900">{preferences.promotionalOptIn ? "Promotions enabled" : "Global opt-out enabled"}</p>
+                      <p className="text-xs text-gray-500">{preferences.promotionalOptIn ? "Promo messages are on." : "Only transactional messages are on."}</p>
+                    </div>
+                    <Switch checked={preferences.promotionalOptIn} onCheckedChange={(v) => handleGlobalPromotionalOpt(Boolean(v))} />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 grid gap-4 xl:grid-cols-3">
+              {preferenceChannels.map((channel) => {
+                const enabled = preferences[channel.key];
+                return (
+                  <div key={channel.key} className="rounded-2xl border border-gray-200 bg-white p-5 shadow-[0_10px_30px_rgba(16,33,58,0.04)]">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#5f6f86]">{channel.title}</p>
+                        <h4 className="mt-2 text-lg font-semibold text-gray-900">{channel.title} channel</h4>
+                        <p className="mt-1 text-sm text-gray-500">{channel.description}</p>
+                      </div>
+                      <Switch checked={enabled} onCheckedChange={(v) => setPreferences((prev) => ({ ...prev, [channel.key]: Boolean(v) }))} />
+                    </div>
+
+                    <div className="mt-5 space-y-3">
+                      <div className="rounded-xl border border-gray-100 bg-[#f8fbff] px-4 py-3">
+                        <p className="text-xs uppercase tracking-[0.16em] text-[#5f6f86]">Transactional</p>
+                        <div className="mt-2 flex items-center justify-between gap-3">
+                          <p className="text-sm text-gray-700">Receipts, confirmations, and alerts</p>
+                          <Badge className={enabled ? brandTealBadgeClass : "bg-gray-100 text-gray-600"}>{enabled ? "Enabled" : "Off"}</Badge>
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-gray-100 bg-[#f8fbff] px-4 py-3">
+                        <p className="text-xs uppercase tracking-[0.16em] text-[#5f6f86]">Promotions</p>
+                        <div className="mt-2 flex items-center justify-between gap-3">
+                          <p className="text-sm text-gray-700">Campaigns and promo updates</p>
+                          <Badge className={enabled && preferences.promotionalOptIn ? brandNavyBadgeClass : "bg-gray-100 text-gray-600"}>
+                            {enabled && preferences.promotionalOptIn ? "On" : "Muted"}
+                          </Badge>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="mt-5 grid gap-4 lg:grid-cols-[1fr_auto] lg:items-end">
               <div className="space-y-2">
                 <Label htmlFor="pref-frequency">Promotional frequency</Label>
                 <select id="pref-frequency" className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm" value={preferences.frequency} onChange={(e) => setPreferences((prev) => ({ ...prev, frequency: e.target.value as CommunicationPreference["frequency"] }))}>
@@ -470,6 +557,23 @@ export default function Profile() {
           </div>
         ) : null}
       </div>
+
+      <Dialog open={globalOptOutDialogOpen} onOpenChange={setGlobalOptOutDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Confirm global opt-out</DialogTitle>
+            <DialogDescription>
+              This will turn off promotional email, SMS, and push messages across every channel. Transactional updates will still stay enabled.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:gap-3">
+            <Button variant="outline" onClick={() => setGlobalOptOutDialogOpen(false)}>Cancel</Button>
+            <Button className="bg-[#b42318] text-white hover:bg-[#962d22]" onClick={confirmGlobalOptOut}>
+              Confirm opt-out
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

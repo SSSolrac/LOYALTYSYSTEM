@@ -627,8 +627,8 @@ export async function loginCustomer(input: { email: string; password: string; ro
 
   return {
     authMode: "supabase",
-    accessToken: data.session?.access_token,
-    userId: data.user?.id,
+    accessToken: data?.session?.access_token,
+    userId: data?.user?.id,
   };
 }
 

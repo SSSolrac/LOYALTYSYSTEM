@@ -8,7 +8,6 @@ export const router = createBrowserRouter([
   {
     path: "/",
     loader: roleRedirect,
-    Component: () => null,
   },
 
   // Public routes
@@ -96,8 +95,8 @@ export const router = createBrowserRouter([
   },
 
   // Backwards-compat for your old route:
-  { path: "/home", loader: () => redirect("/customer"), Component: () => null },
+  { path: "/home", loader: () => redirect("/customer") },
 
   // catch-all
-  { path: "*", loader: () => redirect("/"), Component: () => null },
+  { path: "*", loader: () => redirect("/") },
 ]);

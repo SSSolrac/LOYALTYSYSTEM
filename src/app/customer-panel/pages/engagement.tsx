@@ -28,20 +28,34 @@ import {
   getBirthdayRewardPoints,
   hasBirthdayClaimedThisYear,
   isBirthdayMonth,
+  loadBirthdayRewardSettings,
   loadBirthdayRewardStatus,
   loadReferrals,
   queueManagerFeedbackNotification,
+  shouldAutoCreditBirthdayReward,
   submitFeedback,
   type ReferralRecord,
 } from "../../lib/member-lifecycle";
 import {
   buildShareAssetDataUrl,
+  deleteSurveyResponseRecord,
   getChallengeLeaderboard,
   getChallengeProgress,
   getMemberPrivacySettings,
+  incrementSocialShareConversion,
+  loadChallengeDefinitions,
+  loadChallengeLeaderboard as loadChallengeLeaderboardFromDb,
+  loadChallengeProgressByMember,
   loadEngagementState,
+  loadSurveyDefinitions,
+  loadSocialShareEvents,
+  recordSocialShareEvent,
   saveEngagementState,
-  triggerDownload,
+  submitSurveyResponseRecord,
+  triggerImageDownload,
+  type ShareEvent,
+  type ChallengeLeaderboardEntry,
+  type ChallengeProgressSnapshot,
   type EngagementState,
   type SharePrivacySettings,
   type SocialChannel,
@@ -70,6 +84,7 @@ export default function CustomerEngagementPage() {
   const [state, setState] = useState<EngagementState>(() => loadEngagementState());
   const [countdownNow, setCountdownNow] = useState(() => Date.now());
   const [selectedAchievement, setSelectedAchievement] = useState("Tier upgrade unlocked");
+  const [birthdaySettings] = useState(() => loadBirthdayRewardSettings());
   const [surveyAnswers, setSurveyAnswers] = useState<Record<string, Record<string, string>>>({});
   const [submittingSurveyId, setSubmittingSurveyId] = useState<string | null>(null);
   const [claimingChallengeId, setClaimingChallengeId] = useState<string | null>(null);
@@ -82,6 +97,7 @@ export default function CustomerEngagementPage() {
     pointsAwarded: 0,
     badgeLabel: null,
   });
+  const [completedSurveyIds, setCompletedSurveyIds] = useState<string[]>([]);
   const [feedbackCategory, setFeedbackCategory] = useState<"points" | "rewards" | "service" | "app">("service");
   const [feedbackRating, setFeedbackRating] = useState<1 | 2 | 3 | 4 | 5>(5);
   const [feedbackComment, setFeedbackComment] = useState("");
@@ -90,10 +106,46 @@ export default function CustomerEngagementPage() {
   const [shareSheetOpen, setShareSheetOpen] = useState(false);
   const [leaderboardMembers, setLeaderboardMembers] = useState<Member[]>([]);
   const [leaderboardTransactions, setLeaderboardTransactions] = useState<LoyaltyTransaction[]>([]);
+  const [challengeProgressMap, setChallengeProgressMap] = useState<Map<string, ChallengeProgressSnapshot>>(new Map());
+  const [dbChallengeLeaderboard, setDbChallengeLeaderboard] = useState<ChallengeLeaderboardEntry[]>([]);
+  const [dbShareEvents, setDbShareEvents] = useState<ShareEvent[]>([]);
+  const [shareEventsBackedByDb, setShareEventsBackedByDb] = useState(false);
 
   useEffect(() => {
     saveEngagementState(state);
   }, [state]);
+
+  useEffect(() => {
+    let alive = true;
+    loadChallengeDefinitions()
+      .then((rows) => {
+        if (!alive || rows.length === 0) return;
+        setState((prev) => ({ ...prev, challenges: rows }));
+      })
+      .catch(() => {
+        // Keep local fallback data when the challenges backend is unavailable.
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    loadSurveyDefinitions()
+      .then((rows) => {
+        if (!alive || rows.length === 0) return;
+        setState((prev) => ({ ...prev, surveys: rows }));
+      })
+      .catch(() => {
+        // Keep local fallback state when survey tables are unavailable.
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     const intervalId = window.setInterval(() => setCountdownNow(Date.now()), 1000);
@@ -135,6 +187,40 @@ export default function CustomerEngagementPage() {
 
   useEffect(() => {
     let alive = true;
+    loadChallengeProgressByMember(user.memberId)
+      .then((rows) => {
+        if (alive) setChallengeProgressMap(rows);
+      })
+      .catch(() => {
+        if (alive) setChallengeProgressMap(new Map());
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [user.memberId]);
+
+  useEffect(() => {
+    let alive = true;
+    loadSocialShareEvents({ memberIdentifier: user.memberId })
+      .then((rows) => {
+        if (!alive) return;
+        setDbShareEvents(rows);
+        setShareEventsBackedByDb(true);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setDbShareEvents([]);
+        setShareEventsBackedByDb(false);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [user.memberId]);
+
+  useEffect(() => {
+    let alive = true;
 
     Promise.all([
       supabase
@@ -159,31 +245,61 @@ export default function CustomerEngagementPage() {
       alive = false;
     };
   }, []);
-  const sharePreview = useMemo(
-    () =>
-      buildShareAssetDataUrl({
-        memberName: user.fullName,
-        tier: user.tier,
-        achievement: selectedAchievement,
-        referralCode,
-        privacy: privacySettings,
-      }),
-    [privacySettings, referralCode, selectedAchievement, user.fullName, user.tier]
-  );
-
   const claimedChallenges = new Set(state.claimedChallengeRewardsByMember[user.memberId] ?? []);
   const activeSurveys = state.surveys.filter((survey) => survey.status === "live");
-  const memberShareEvents = state.shareEvents.filter((item) => item.memberId === user.memberId);
+  const completedSurveyIdSet = useMemo(() => {
+    const completed = new Set(completedSurveyIds);
+    state.surveys.forEach((survey) => {
+      const hasResponseFromCurrentMember = survey.responses.some(
+        (response) => response.memberId === user.memberId || response.memberName === user.fullName
+      );
+      if (hasResponseFromCurrentMember) completed.add(survey.id);
+    });
+    return completed;
+  }, [completedSurveyIds, state.surveys, user.fullName, user.memberId]);
+  const memberShareEvents = shareEventsBackedByDb
+    ? dbShareEvents
+    : state.shareEvents.filter((item) => item.memberId === user.memberId);
   const competitiveChallenge = state.challenges.find((challenge) => challenge.competitive);
   const activeChallenges = state.challenges.filter((challenge) => new Date(challenge.endAt).getTime() > countdownNow);
-  const completedChallengesCount = activeChallenges.filter((challenge) => getChallengeProgress(challenge, user).completed).length;
+  const resolveChallengeProgress = (challenge: (typeof state.challenges)[number]) =>
+    challengeProgressMap.get(challenge.id) ?? getChallengeProgress(challenge, user);
+  const completedChallengesCount = activeChallenges.filter((challenge) => resolveChallengeProgress(challenge).completed).length;
   const nextChallenge = activeChallenges
-    .map((challenge) => ({ challenge, progress: getChallengeProgress(challenge, user) }))
+    .map((challenge) => ({ challenge, progress: resolveChallengeProgress(challenge) }))
     .sort((left, right) => right.progress.percent - left.progress.percent)[0];
   const recentShare = memberShareEvents[0];
+
+  useEffect(() => {
+    let alive = true;
+    if (!competitiveChallenge) {
+      setDbChallengeLeaderboard([]);
+      return () => {
+        alive = false;
+      };
+    }
+
+    loadChallengeLeaderboardFromDb(competitiveChallenge.id)
+      .then((rows) => {
+        if (alive) setDbChallengeLeaderboard(rows);
+      })
+      .catch(() => {
+        if (alive) setDbChallengeLeaderboard([]);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [competitiveChallenge?.id]);
+
   const challengeLeaderboard = useMemo(
-    () => (competitiveChallenge ? getChallengeLeaderboard(competitiveChallenge, leaderboardMembers, leaderboardTransactions) : []),
-    [competitiveChallenge, leaderboardMembers, leaderboardTransactions]
+    () =>
+      dbChallengeLeaderboard.length > 0
+        ? dbChallengeLeaderboard
+        : competitiveChallenge
+          ? getChallengeLeaderboard(competitiveChallenge, leaderboardMembers, leaderboardTransactions)
+          : [],
+    [competitiveChallenge, dbChallengeLeaderboard, leaderboardMembers, leaderboardTransactions]
   );
   const highlightedLeaderboard = useMemo(() => {
     const topRows = challengeLeaderboard.slice(0, 5);
@@ -193,6 +309,31 @@ export default function CustomerEngagementPage() {
     }
     return [...topRows, currentMemberRow];
   }, [challengeLeaderboard, user.memberId]);
+  const currentMemberRank = useMemo(() => {
+    const index = challengeLeaderboard.findIndex((row) => row.memberId === user.memberId);
+    return index >= 0 ? index + 1 : null;
+  }, [challengeLeaderboard, user.memberId]);
+  const shareBadgeLabel = useMemo(() => {
+    if (currentMemberRank === 1) return "Champion Circle";
+    if (currentMemberRank === 2) return "Silver Spotlight";
+    if (currentMemberRank === 3) return "Bronze Breakout";
+    if (user.tier === "Gold") return "Gold Status";
+    if (user.tier === "Silver") return "Silver Momentum";
+    return "Bronze Builder";
+  }, [currentMemberRank, user.tier]);
+  const sharePreview = useMemo(
+    () =>
+      buildShareAssetDataUrl({
+        memberName: user.fullName,
+        tier: user.tier,
+        achievement: selectedAchievement,
+        referralCode,
+        badgeLabel: shareBadgeLabel,
+        ranking: currentMemberRank,
+        privacy: privacySettings,
+      }),
+    [currentMemberRank, privacySettings, referralCode, selectedAchievement, shareBadgeLabel, user.fullName, user.tier]
+  );
 
   const formatTimeRemaining = (targetDate: string) => {
     const diffMs = new Date(targetDate).getTime() - countdownNow;
@@ -222,45 +363,100 @@ export default function CustomerEngagementPage() {
     }));
   };
 
-  const handleShare = (channel: SocialChannel) => {
+  const handleShare = async (channel: SocialChannel) => {
     setShareSheetOpen(false);
-    const nextEvent = {
-      id: crypto.randomUUID(),
-      memberId: user.memberId,
-      memberName: user.fullName,
-      tier: user.tier,
-      channel,
-      achievement: selectedAchievement,
-      referralCode,
-      conversions: 0,
-      createdAt: new Date().toISOString(),
-    };
+    try {
+      if (channel === "facebook") {
+        const shareUrl = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent("https://centralperk.example/member")}&quote=${encodeURIComponent(`${selectedAchievement} | Referral code: ${referralCode}`)}`;
+        const popup = window.open(shareUrl, "_blank", "noopener,noreferrer");
+        if (!popup) {
+          throw new Error("Facebook share popup was blocked. Allow popups and try again.");
+        }
+      } else {
+        await triggerImageDownload(sharePreview, `centralperk-${user.memberId}-story-card.png`);
+        toast.success("Instagram share asset downloaded.", {
+          description: "Upload the generated image to your story or post.",
+        });
+      }
 
-    setState((prev) => ({
-      ...prev,
-      shareEvents: [nextEvent, ...prev.shareEvents],
-    }));
+      const nextEvent: ShareEvent = {
+        id: crypto.randomUUID(),
+        memberId: user.memberId,
+        memberName: user.fullName,
+        tier: user.tier,
+        channel,
+        achievement: selectedAchievement,
+        referralCode,
+        conversions: 0,
+        createdAt: new Date().toISOString(),
+      };
 
-    if (channel === "facebook") {
-      const shareUrl = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent("https://centralperk.example/member")}&quote=${encodeURIComponent(`${selectedAchievement} | Referral code: ${referralCode}`)}`;
-      window.open(shareUrl, "_blank", "noopener,noreferrer");
-    } else {
-      triggerDownload(sharePreview, `centralperk-${user.memberId}-story-card.svg`);
-      toast.success("Instagram share asset downloaded.", {
-        description: "Upload the generated image to your story or post.",
+      setState((prev) => ({
+        ...prev,
+        shareEvents: [nextEvent, ...prev.shareEvents],
+      }));
+
+      const savedEvent = await recordSocialShareEvent({
+        memberIdentifier: user.memberId,
+        memberName: user.fullName,
+        tier: user.tier,
+        channel,
+        achievement: selectedAchievement,
+        referralCode,
+        badgeLabel: shareBadgeLabel,
+        shareText: shareMessage,
+        destinationUrl: referralLink,
       });
-    }
 
-    toast.success(`Shared to ${channel === "facebook" ? "Facebook" : "Instagram"}.`);
+      if (savedEvent) {
+        setShareEventsBackedByDb(true);
+        setDbShareEvents((prev) => [savedEvent, ...prev.filter((item) => item.id !== savedEvent.id)]);
+        setState((prev) => ({
+          ...prev,
+          shareEvents: prev.shareEvents.map((item) => (item.id === nextEvent.id ? savedEvent : item)),
+        }));
+      }
+      toast.success(`Shared to ${channel === "facebook" ? "Facebook" : "Instagram"}.`);
+    } catch (error) {
+      console.error("Failed to complete social share flow", error);
+      toast.error(error instanceof Error ? error.message : "Failed to complete this share action.");
+    }
   };
 
-  const handleMockConversion = (shareId: string) => {
+  const handleMockConversion = async (shareId: string) => {
     setState((prev) => ({
       ...prev,
       shareEvents: prev.shareEvents.map((item) =>
         item.id === shareId ? { ...item, conversions: item.conversions + 1 } : item
       ),
     }));
+
+    setDbShareEvents((prev) =>
+      prev.map((item) => (item.id === shareId ? { ...item, conversions: item.conversions + 1 } : item))
+    );
+
+    try {
+      const updatedEvent = await incrementSocialShareConversion(shareId);
+      if (updatedEvent) {
+        setShareEventsBackedByDb(true);
+        setDbShareEvents((prev) =>
+          prev.map((item) =>
+            item.id === shareId
+              ? { ...item, conversions: updatedEvent.conversions }
+              : item
+          )
+        );
+        setState((prev) => ({
+          ...prev,
+          shareEvents: prev.shareEvents.map((item) =>
+            item.id === shareId ? { ...item, conversions: updatedEvent.conversions } : item
+          ),
+        }));
+      }
+    } catch (error) {
+      console.error("Failed to update social share conversion", error);
+      toast.error(error instanceof Error ? error.message : "Failed to update the tracked conversion count.");
+    }
   };
 
   const handleClaimChallenge = async (challengeId: string, rewardPoints: number, title: string) => {
@@ -314,6 +510,17 @@ export default function CustomerEngagementPage() {
   };
 
   const handleBirthdayClaim = async () => {
+    if (birthdaySettings.fulfillmentMode === "auto_credit") {
+      await refreshUser();
+      const status = await loadBirthdayRewardStatus(user.memberId, user.email);
+      setBirthdayStatus(status);
+      toast.success(
+        status.hasReward
+          ? `Birthday reward already credited: +${status.pointsAwarded || getBirthdayRewardPoints(user.tier)} points.`
+          : "Birthday rewards are credited automatically once your schedule window starts."
+      );
+      return;
+    }
     if (!isBirthdayMonth(user)) {
       toast.error("Birthday rewards unlock on your birthday month.");
       return;
@@ -399,7 +606,7 @@ export default function CustomerEngagementPage() {
       return;
     }
 
-    const alreadySubmitted = survey.responses.some((response) => response.memberId === user.memberId);
+    const alreadySubmitted = completedSurveyIdSet.has(survey.id);
     if (alreadySubmitted) {
       toast.error("You already completed this survey.");
       return;
@@ -407,13 +614,27 @@ export default function CustomerEngagementPage() {
 
     try {
       setSubmittingSurveyId(surveyId);
-      await awardMemberPoints({
+      const savedResponse = await submitSurveyResponseRecord({
+        surveyId,
         memberIdentifier: user.memberId,
-        fallbackEmail: user.email,
-        points: survey.bonusPoints,
-        transactionType: "MANUAL_AWARD",
-        reason: `Survey completion (${surveyId}): ${survey.title}`,
+        answers,
+        bonusPoints: survey.bonusPoints,
       });
+
+      try {
+        await awardMemberPoints({
+          memberIdentifier: user.memberId,
+          fallbackEmail: user.email,
+          points: survey.bonusPoints,
+          transactionType: "MANUAL_AWARD",
+          reason: `Survey completion (${surveyId}): ${survey.title}`,
+        });
+      } catch (awardError) {
+        if (savedResponse) {
+          await deleteSurveyResponseRecord(surveyId, user.memberId);
+        }
+        throw awardError;
+      }
 
       setState((prev) => ({
         ...prev,
@@ -423,7 +644,7 @@ export default function CustomerEngagementPage() {
                 ...item,
                 responses: [
                   ...item.responses,
-                  {
+                  savedResponse ?? {
                     memberId: user.memberId,
                     memberName: user.fullName,
                     answers,
@@ -434,6 +655,12 @@ export default function CustomerEngagementPage() {
             : item
         ),
       }));
+      setCompletedSurveyIds((prev) => (prev.includes(surveyId) ? prev : [...prev, surveyId]));
+      setSurveyAnswers((prev) => {
+        const next = { ...prev };
+        delete next[surveyId];
+        return next;
+      });
 
       setUser((prev) => ({ ...prev, surveysCompleted: prev.surveysCompleted + 1 }));
       await refreshUser();
@@ -604,7 +831,11 @@ export default function CustomerEngagementPage() {
               <p className="text-sm text-[#9a6700]">Current bonus</p>
               <p className="mt-2 text-2xl font-bold text-[#7c4a00]">{getBirthdayRewardPoints(user.tier)} points</p>
               <p className="mt-2 text-sm text-[#9a6700]">
-                {birthdayStatus.hasReward ? "Already claimed this year." : "Claimable during your birthday month."}
+                {birthdayStatus.hasReward
+                  ? "Already credited this year."
+                  : birthdaySettings.fulfillmentMode === "auto_credit"
+                    ? "Auto-credited during your birthday schedule."
+                    : "Claimable during your birthday month."}
               </p>
             </div>
           </Card>
@@ -655,7 +886,13 @@ export default function CustomerEngagementPage() {
 
         <Card className="p-6">
           <h2 className="text-xl font-semibold text-gray-900">Birthday Rewards</h2>
-          <p className="text-sm text-gray-500 mt-1">Auto-credited on the 1st of your birthday month. Claim once per year.</p>
+          <p className="text-sm text-gray-500 mt-1">
+            {birthdaySettings.fulfillmentMode === "auto_credit"
+              ? birthdaySettings.releaseTiming === "birthday_date"
+                ? "Auto-credited on your birthday date once per year."
+                : "Auto-credited starting on the 1st of your birthday month once per year."
+              : "Available to claim once per year during your birthday month."}
+          </p>
           <p className="mt-3 text-sm">Current tier bonus: <span className="font-semibold">{getBirthdayRewardPoints(user.tier)} points</span></p>
           <p className="mt-1 text-xs text-gray-500">
             Voucher + birthday badge are included in your month benefits.
@@ -671,8 +908,21 @@ export default function CustomerEngagementPage() {
             </p>
             <p className="mt-2 text-xs text-gray-500">Subject: Happy Birthday from Central Perk Rewards</p>
           </div>
-          <Button onClick={handleBirthdayClaim} className="mt-3 bg-[#00A3AD] text-white hover:bg-[#08939c]" disabled={!isBirthdayMonth(user) || birthdayStatus.hasReward}>
-            {birthdayStatus.hasReward ? "Claimed this year" : "Claim Birthday Reward"}
+          <Button
+            onClick={handleBirthdayClaim}
+            className="mt-3 bg-[#00A3AD] text-white hover:bg-[#08939c]"
+            disabled={
+              birthdayStatus.hasReward ||
+              (birthdaySettings.fulfillmentMode === "manual_claim"
+                ? !isBirthdayMonth(user)
+                : !shouldAutoCreditBirthdayReward(user, birthdaySettings))
+            }
+          >
+            {birthdayStatus.hasReward
+              ? "Credited this year"
+              : birthdaySettings.fulfillmentMode === "auto_credit"
+                ? "Check Birthday Reward Status"
+                : "Claim Birthday Reward"}
           </Button>
         </Card>
 
@@ -733,7 +983,7 @@ export default function CustomerEngagementPage() {
 
           <div className="mt-5 space-y-4">
             {state.challenges.map((challenge) => {
-              const progress = getChallengeProgress(challenge, user);
+              const progress = resolveChallengeProgress(challenge);
               const claimed = claimedChallenges.has(challenge.id);
               return (
                 <div key={challenge.id} className="rounded-2xl border border-gray-200 p-4">
@@ -851,11 +1101,11 @@ export default function CustomerEngagementPage() {
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <label className="flex items-center gap-2 rounded-xl border border-gray-200 p-3 text-sm">
+              <label className="flex items-center gap-2 rounded-2xl border border-[#dbe7f2] bg-[#fbfdff] p-3 text-sm shadow-sm transition hover:border-[#bfd3ea]">
                 <input type="checkbox" checked={privacySettings.showName} onChange={(event) => updatePrivacy({ showName: event.target.checked })} />
                 Show name
               </label>
-              <label className="flex items-center gap-2 rounded-xl border border-gray-200 p-3 text-sm">
+              <label className="flex items-center gap-2 rounded-2xl border border-[#dbe7f2] bg-[#fbfdff] p-3 text-sm shadow-sm transition hover:border-[#bfd3ea]">
                 <input
                   type="checkbox"
                   checked={privacySettings.showReferralCode}
@@ -863,7 +1113,7 @@ export default function CustomerEngagementPage() {
                 />
                 Show referral code
               </label>
-              <label className="flex items-center gap-2 rounded-xl border border-gray-200 p-3 text-sm">
+              <label className="flex items-center gap-2 rounded-2xl border border-[#dbe7f2] bg-[#fbfdff] p-3 text-sm shadow-sm transition hover:border-[#bfd3ea]">
                 <input
                   type="checkbox"
                   checked={privacySettings.publicProfile}
@@ -873,9 +1123,15 @@ export default function CustomerEngagementPage() {
               </label>
             </div>
 
-            <div className="rounded-2xl border border-dashed border-[#c8d8eb] bg-white p-4">
-              <p className="text-sm font-medium text-[#10213a]">Share text preview</p>
-              <p className="mt-2 text-sm leading-6 text-gray-600">{shareMessage}</p>
+            <div className="rounded-[26px] border border-dashed border-[#c8d8eb] bg-white p-4 shadow-sm">
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-sm font-medium text-[#10213a]">Share text preview</p>
+                <div className="flex flex-wrap gap-2">
+                  <span className="rounded-full bg-[#eef5ff] px-3 py-1 text-xs font-medium text-[#26466f]">Referral ready</span>
+                  <span className="rounded-full bg-[#f6f3ff] px-3 py-1 text-xs font-medium text-[#6a45ba]">{privacySettings.publicProfile ? "Public profile" : "Private profile"}</span>
+                </div>
+              </div>
+              <p className="mt-3 text-sm leading-6 text-gray-600">{shareMessage}</p>
             </div>
 
             <div className="flex flex-wrap gap-3">
@@ -883,9 +1139,13 @@ export default function CustomerEngagementPage() {
                 <Share2 className="mr-2 h-4 w-4" />
                 Open Share Sheet
               </Button>
-              <Button variant="outline" onClick={() => triggerDownload(sharePreview, `centralperk-${user.memberId}-achievement.svg`)}>
+              <Button
+                variant="outline"
+                className="border-[#d1deeb] bg-white hover:bg-[#f8fbff]"
+                onClick={() => void triggerImageDownload(sharePreview, `centralperk-${user.memberId}-achievement.png`)}
+              >
                 <Download className="mr-2 h-4 w-4" />
-                Download card
+                Download PNG
               </Button>
             </div>
 
@@ -908,40 +1168,53 @@ export default function CustomerEngagementPage() {
           </div>
         </Card>
 
-        <Card className="overflow-hidden border-[#dce9f7] bg-[#f8fbff] p-6">
+        <Card className="overflow-hidden border-[#dce9f7] bg-[radial-gradient(circle_at_top_left,_rgba(255,255,255,0.95),_rgba(240,247,255,0.92)_55%,_rgba(230,240,250,0.88))] p-6">
           <div className="flex items-start justify-between gap-4">
             <div>
               <p className="text-sm font-medium uppercase tracking-[0.18em] text-[#5f6f86]">Preview</p>
               <h3 className="mt-2 text-xl font-semibold text-[#10213a]">Share card</h3>
-              <p className="mt-1 text-sm text-gray-600">A smaller, cleaner preview of what gets posted or downloaded.</p>
+              <p className="mt-1 text-sm text-gray-600">Styled for polished posting, quick downloads, and cleaner share moments.</p>
             </div>
-            <Badge variant="outline" className="border-[#c8d8eb] bg-white text-[#10213a]">
-              {privacySettings.publicProfile ? "Public" : "Private"}
-            </Badge>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Badge variant="outline" className="border-[#c8d8eb] bg-white text-[#10213a]">
+                {privacySettings.publicProfile ? "Public" : "Private"}
+              </Badge>
+              <Badge variant="outline" className="border-[#d6dff1] bg-white text-[#445979]">
+                PNG export
+              </Badge>
+            </div>
           </div>
 
           <div className="mt-5 grid gap-4 sm:grid-cols-3">
-            <div className="rounded-2xl bg-white p-4 shadow-sm">
+            <div className="rounded-2xl border border-white/70 bg-white/90 p-4 shadow-sm backdrop-blur">
               <p className="text-xs uppercase tracking-[0.16em] text-[#5f6f86]">Tier</p>
               <p className="mt-2 text-lg font-semibold text-[#10213a]">{user.tier}</p>
             </div>
-            <div className="rounded-2xl bg-white p-4 shadow-sm">
+            <div className="rounded-2xl border border-white/70 bg-white/90 p-4 shadow-sm backdrop-blur">
+              <p className="text-xs uppercase tracking-[0.16em] text-[#5f6f86]">Badge</p>
+              <p className="mt-2 text-lg font-semibold text-[#10213a]">{shareBadgeLabel}</p>
+            </div>
+            <div className="rounded-2xl border border-white/70 bg-white/90 p-4 shadow-sm backdrop-blur">
               <p className="text-xs uppercase tracking-[0.16em] text-[#5f6f86]">Referral</p>
               <p className="mt-2 text-lg font-semibold text-[#10213a]">
                 {privacySettings.showReferralCode ? referralCode || "Pending" : "Hidden"}
               </p>
             </div>
-            <div className="rounded-2xl bg-white p-4 shadow-sm">
-              <p className="text-xs uppercase tracking-[0.16em] text-[#5f6f86]">Name</p>
-              <p className="mt-2 text-lg font-semibold text-[#10213a]">
-                {privacySettings.showName ? user.fullName : "Member hidden"}
-              </p>
-            </div>
+          </div>
+
+          <div className="mt-4 rounded-2xl border border-[#dce9f7] bg-white/80 px-4 py-3 text-sm text-[#445979] shadow-sm">
+            Best for sharing achievements, referral perks, and badge moments with a cleaner card-first presentation.
           </div>
 
           <div className="mt-6 flex justify-center">
-            <div className="w-full max-w-[420px] overflow-hidden rounded-[28px] border border-[#d5e4f2] bg-white shadow-[0_20px_45px_rgba(16,33,58,0.12)]">
-              <img src={sharePreview} alt="Share card preview" className="block h-auto w-full object-contain" />
+            <div className="w-full max-w-[420px] rounded-[30px] border border-white/70 bg-[linear-gradient(180deg,rgba(255,255,255,0.86),rgba(241,247,255,0.92))] p-4 shadow-[0_22px_46px_rgba(16,33,58,0.12)]">
+              <div className="mb-3 flex items-center justify-between rounded-2xl bg-white/80 px-3 py-2 text-xs font-medium uppercase tracking-[0.16em] text-[#5f6f86]">
+                <span>Live preview</span>
+                <span>{privacySettings.showReferralCode ? "Referral visible" : "Referral hidden"}</span>
+              </div>
+              <div className="overflow-hidden rounded-[24px] border border-[#d5e4f2] bg-white shadow-[0_16px_36px_rgba(16,33,58,0.12)]">
+                <img src={sharePreview} alt="Share card preview" className="block h-auto w-full object-contain" />
+              </div>
             </div>
           </div>
         </Card>
@@ -966,7 +1239,7 @@ export default function CustomerEngagementPage() {
             <div className="grid gap-4 md:grid-cols-2">
               <button
                 type="button"
-                onClick={() => handleShare("facebook")}
+                onClick={() => void handleShare("facebook")}
                 className="rounded-2xl border border-[#dce9f7] bg-[#f7fbff] p-5 text-left transition hover:border-[#1877f2] hover:bg-[#eef5ff]"
               >
                 <div className="flex items-center gap-3">
@@ -982,7 +1255,7 @@ export default function CustomerEngagementPage() {
 
               <button
                 type="button"
-                onClick={() => handleShare("instagram")}
+                onClick={() => void handleShare("instagram")}
                 className="rounded-2xl border border-[#dce9f7] bg-[#fdf7fb] p-5 text-left transition hover:border-[#d62976] hover:bg-[#fff0f7]"
               >
                 <div className="flex items-center gap-3">
@@ -1032,7 +1305,7 @@ export default function CustomerEngagementPage() {
 
         <div className="mt-5 grid gap-4 lg:grid-cols-2">
           {activeSurveys.map((survey) => {
-            const alreadySubmitted = survey.responses.some((response) => response.memberId === user.memberId);
+            const alreadySubmitted = completedSurveyIdSet.has(survey.id);
             return (
               <div key={survey.id} className="rounded-2xl border border-gray-200 p-4">
                 <div className="flex items-start justify-between gap-3">
@@ -1111,6 +1384,11 @@ export default function CustomerEngagementPage() {
               </div>
             );
           })}
+          {activeSurveys.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-[#d7e7f8] bg-[#f8fbff] p-6 text-center text-sm text-[#5f6f86] lg:col-span-2">
+              No live surveys are available right now. The built-in survey set will appear here until new survey records are published.
+            </div>
+          ) : null}
         </div>
       </Card>
       ) : null}

@@ -4,6 +4,12 @@ import { fetchActiveEarningRules, fetchTierRules, saveEarningRules, saveTierRule
 import type { TierRule } from "../../lib/loyalty-engine";
 import { toast } from "sonner";
 import {
+  DEFAULT_BIRTHDAY_REWARD_SETTINGS,
+  loadBirthdayRewardSettings,
+  saveBirthdayRewardSettings,
+  type BirthdayRewardSettings,
+} from "../../lib/member-lifecycle";
+import {
   adminEyebrowClass,
   adminInputClass,
   adminPageDescriptionClass,
@@ -31,6 +37,7 @@ const FALLBACK_EARNING_RULES: EarningRule[] = [
 export default function AdminSettingsPage() {
   const [rules, setRules] = useState<TierRule[]>(FALLBACK_RULES);
   const [earningRules, setEarningRules] = useState<EarningRule[]>(FALLBACK_EARNING_RULES);
+  const [birthdaySettings, setBirthdaySettings] = useState<BirthdayRewardSettings>(DEFAULT_BIRTHDAY_REWARD_SETTINGS);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -41,6 +48,8 @@ export default function AdminSettingsPage() {
     fetchActiveEarningRules()
       .then((data) => setEarningRules(data))
       .catch(() => setEarningRules(FALLBACK_EARNING_RULES));
+
+    setBirthdaySettings(loadBirthdayRewardSettings());
   }, []);
 
   const updateRule = (tierLabel: string, nextValue: number) => {
@@ -71,6 +80,7 @@ export default function AdminSettingsPage() {
     try {
       setSaving(true);
       await Promise.all([saveTierRules(rules), saveEarningRules(earningRules)]);
+      saveBirthdayRewardSettings(birthdaySettings);
       toast.success("Tier and earning rules saved.");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to save rules.");
@@ -81,6 +91,15 @@ export default function AdminSettingsPage() {
 
   const byTier = (label: string) => rules.find((rule) => rule.tier_label.toLowerCase() === label.toLowerCase());
   const earningByTier = (label: string) => earningRules.find((rule) => rule.tier_label.toLowerCase() === label.toLowerCase());
+  const updateBirthdayAmount = (tier: "Bronze" | "Silver" | "Gold", nextValue: number) => {
+    setBirthdaySettings((prev) => ({
+      ...prev,
+      amounts: {
+        ...prev.amounts,
+        [tier]: Math.max(0, Math.floor(nextValue || 0)),
+      },
+    }));
+  };
 
   return (
     <div className={adminPageShellClass}>
@@ -163,6 +182,98 @@ export default function AdminSettingsPage() {
           <Save className="w-4 h-4" />
           {saving ? "Saving..." : "Save Rules"}
         </button>
+      </div>
+
+      <div className={adminPanelClass}>
+        <div>
+          <h2 className="text-xl font-semibold text-gray-900">Birthday Rewards Schedule</h2>
+          <p className="text-gray-600 text-sm mt-1">
+            Configure Bronze, Silver, and Gold birthday amounts plus when the perk becomes available to members.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {(["Bronze", "Silver", "Gold"] as const).map((tier) => (
+            <label key={tier} className={`${adminPanelSoftClass} block`}>
+              <p className="text-sm font-semibold text-gray-700 mb-2">{tier} birthday reward</p>
+              <input
+                type="number"
+                min={0}
+                step={1}
+                value={birthdaySettings.amounts[tier]}
+                onChange={(e) => updateBirthdayAmount(tier, Number(e.target.value))}
+                className={adminInputClass}
+              />
+              <p className="mt-2 text-xs text-gray-500">Points credited when a {tier.toLowerCase()} member unlocks their birthday reward.</p>
+            </label>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
+          <label className={`${adminPanelSoftClass} block`}>
+            <p className="text-sm font-semibold text-gray-700 mb-2">Release timing</p>
+            <select
+              value={birthdaySettings.releaseTiming}
+              onChange={(e) =>
+                setBirthdaySettings((prev) => ({
+                  ...prev,
+                  releaseTiming: e.target.value === "birthday_date" ? "birthday_date" : "first_day_of_birthday_month",
+                }))
+              }
+              className={adminInputClass}
+            >
+              <option value="first_day_of_birthday_month">1st day of birthday month</option>
+              <option value="birthday_date">Exact birthday date</option>
+            </select>
+          </label>
+
+          <label className={`${adminPanelSoftClass} block`}>
+            <p className="text-sm font-semibold text-gray-700 mb-2">Fulfillment</p>
+            <select
+              value={birthdaySettings.fulfillmentMode}
+              onChange={(e) =>
+                setBirthdaySettings((prev) => ({
+                  ...prev,
+                  fulfillmentMode: e.target.value === "auto_credit" ? "auto_credit" : "manual_claim",
+                }))
+              }
+              className={adminInputClass}
+            >
+              <option value="manual_claim">Manual claim in portal</option>
+              <option value="auto_credit">Auto-credit bonus</option>
+            </select>
+          </label>
+
+          <label className={`${adminPanelSoftClass} block`}>
+            <p className="text-sm font-semibold text-gray-700 mb-2">Claim window</p>
+            <select
+              value={birthdaySettings.claimWindow}
+              onChange={(e) =>
+                setBirthdaySettings((prev) => ({
+                  ...prev,
+                  claimWindow: e.target.value === "birthday_week" ? "birthday_week" : "birthday_month_only",
+                }))
+              }
+              className={adminInputClass}
+            >
+              <option value="birthday_month_only">Birthday month only</option>
+              <option value="birthday_week">Birthday week only</option>
+            </select>
+          </label>
+        </div>
+
+        <div className={`${adminPanelSoftClass} mt-4`}>
+          <p className="text-sm font-semibold text-gray-700">Current rule summary</p>
+          <p className="mt-2 text-sm text-gray-600">
+            Bronze: {birthdaySettings.amounts.Bronze} pts • Silver: {birthdaySettings.amounts.Silver} pts • Gold: {birthdaySettings.amounts.Gold} pts
+          </p>
+          <p className="mt-1 text-sm text-gray-600">
+            Unlocks on{" "}
+            {birthdaySettings.releaseTiming === "birthday_date" ? "the exact birthday date" : "the 1st day of the birthday month"} with{" "}
+            {birthdaySettings.fulfillmentMode === "auto_credit" ? "automatic crediting" : "manual member claiming"} during the{" "}
+            {birthdaySettings.claimWindow === "birthday_week" ? "birthday week" : "birthday month"}.
+          </p>
+        </div>
       </div>
     </div>
   );

@@ -3,6 +3,7 @@ import { Bar, BarChart, CartesianGrid, Cell, Line, LineChart, Pie, PieChart, Res
 import { toast } from "sonner";
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
+import { CalendarDateTimePicker } from "../../../components/calendar-date-time-picker";
 import { Card } from "../../../components/ui/card";
 import { Input } from "../../../components/ui/input";
 import { Label } from "../../../components/ui/label";
@@ -187,6 +188,37 @@ export default function AdminRewardsPage() {
     [partnerPerformance, partners]
   );
 
+  const partnerDashboardSummary = useMemo(() => {
+    const totals = partners.reduce(
+      (acc, partner) => {
+        const performance = partnerPerformance.find((row) => row.id === partner.id);
+        const pointsRedeemed = performance?.pointsRedeemed ?? 0;
+        const settlementValue = partner.conversionRate > 0 ? pointsRedeemed / partner.conversionRate : 0;
+        const estimatedCommission = settlementValue * 0.12;
+
+        acc.activePartners += partner.isActive ? 1 : 0;
+        acc.totalRedemptions += performance?.redemptionCount ?? 0;
+        acc.totalSettlementValue += settlementValue;
+        acc.totalCommission += estimatedCommission;
+        return acc;
+      },
+      { activePartners: 0, totalRedemptions: 0, totalSettlementValue: 0, totalCommission: 0 }
+    );
+
+    const topPartner = [...partners]
+      .map((partner) => {
+        const performance = partnerPerformance.find((row) => row.id === partner.id);
+        return {
+          name: partner.partnerName,
+          pointsRedeemed: performance?.pointsRedeemed ?? 0,
+          redemptions: performance?.redemptionCount ?? 0,
+        };
+      })
+      .sort((left, right) => right.pointsRedeemed - left.pointsRedeemed)[0] ?? null;
+
+    return { ...totals, topPartner };
+  }, [partnerPerformance, partners]);
+
   const handleSaveCampaign = async () => {
     if (!campaignForm.campaignCode.trim() || !campaignForm.campaignName.trim()) {
       toast.error("Campaign code and name are required.");
@@ -364,8 +396,22 @@ export default function AdminRewardsPage() {
               <div><Label>Flash Quantity Limit</Label><Input type="number" value={campaignForm.flashSaleQuantityLimit} onChange={(e) => setCampaignForm((prev) => ({ ...prev, flashSaleQuantityLimit: e.target.value }))} /></div>
               <div><Label>Product Scope</Label><Input value={campaignForm.productScope} onChange={(e) => setCampaignForm((prev) => ({ ...prev, productScope: e.target.value }))} placeholder="pastry, beverage" /></div>
               <div><Label>Eligible Tiers</Label><Input value={campaignForm.eligibleTiers} onChange={(e) => setCampaignForm((prev) => ({ ...prev, eligibleTiers: e.target.value }))} placeholder="Bronze,Silver,Gold" /></div>
-              <div><Label>Start</Label><Input type="datetime-local" value={campaignForm.startsAt} onChange={(e) => setCampaignForm((prev) => ({ ...prev, startsAt: e.target.value }))} /></div>
-              <div><Label>End</Label><Input type="datetime-local" value={campaignForm.endsAt} onChange={(e) => setCampaignForm((prev) => ({ ...prev, endsAt: e.target.value }))} /></div>
+              <div>
+                <Label>Start</Label>
+                <CalendarDateTimePicker
+                  value={campaignForm.startsAt}
+                  onChange={(value) => setCampaignForm((prev) => ({ ...prev, startsAt: value }))}
+                  placeholder="Select start date"
+                />
+              </div>
+              <div>
+                <Label>End</Label>
+                <CalendarDateTimePicker
+                  value={campaignForm.endsAt}
+                  onChange={(value) => setCampaignForm((prev) => ({ ...prev, endsAt: value }))}
+                  placeholder="Select end date"
+                />
+              </div>
             </div>
             <div className="mt-4"><Label>Description</Label><Textarea rows={3} value={campaignForm.description} onChange={(e) => setCampaignForm((prev) => ({ ...prev, description: e.target.value }))} /></div>
             <div className="mt-4 grid gap-4 md:grid-cols-2">
@@ -429,8 +475,48 @@ export default function AdminRewardsPage() {
         </TabsContent>
 
         <TabsContent value="partners" className="space-y-6">
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            <Card className={`${adminMetricPanelClass} ${adminMetricVariantClass(0)}`}>
+              <p className="text-sm text-gray-500">Active Partners</p>
+              <p className="mt-2 text-3xl font-bold text-gray-900">{partnerDashboardSummary.activePartners}</p>
+              <p className="mt-1 text-xs text-gray-500">Live partner relationships</p>
+            </Card>
+            <Card className={`${adminMetricPanelClass} ${adminMetricVariantClass(1)}`}>
+              <p className="text-sm text-gray-500">Partner Redemptions</p>
+              <p className="mt-2 text-3xl font-bold text-gray-900">{partnerDashboardSummary.totalRedemptions}</p>
+              <p className="mt-1 text-xs text-gray-500">Linked reward redemptions</p>
+            </Card>
+            <Card className={`${adminMetricPanelClass} ${adminMetricVariantClass(3)}`}>
+              <p className="text-sm text-gray-500">Settlement Value</p>
+              <p className="mt-2 text-3xl font-bold text-gray-900">PHP {partnerDashboardSummary.totalSettlementValue.toFixed(0)}</p>
+              <p className="mt-1 text-xs text-gray-500">Estimated by conversion rate</p>
+            </Card>
+            <Card className={`${adminMetricPanelClass} ${adminMetricVariantClass(2)}`}>
+              <p className="text-sm text-gray-500">Commission Summary</p>
+              <p className="mt-2 text-3xl font-bold text-gray-900">PHP {partnerDashboardSummary.totalCommission.toFixed(0)}</p>
+              <p className="mt-1 text-xs text-gray-500">
+                {partnerDashboardSummary.topPartner
+                  ? `Top partner: ${partnerDashboardSummary.topPartner.name}`
+                  : "No partner redemption activity yet"}
+              </p>
+            </Card>
+          </div>
+
           <Card className={adminPanelClass}>
-            <h2 className="text-xl font-semibold text-gray-900">Partner Management UI</h2>
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+              <div>
+                <h2 className="text-xl font-semibold text-gray-900">Partner Dashboard</h2>
+                <p className="mt-1 text-sm text-gray-500">Partner setup, commission monitoring, and performance in the shared admin style.</p>
+              </div>
+              <div className="rounded-2xl border border-[#dbe8f6] bg-[#f7fbff] px-4 py-3 text-sm text-[#39506c]">
+                <p className="font-semibold text-[#1A2B47]">Commission spotlight</p>
+                <p className="mt-1">
+                  {partnerDashboardSummary.topPartner
+                    ? `${partnerDashboardSummary.topPartner.name} is leading with ${partnerDashboardSummary.topPartner.redemptions} redemptions.`
+                    : "Commission insights will appear once redemptions come in."}
+                </p>
+              </div>
+            </div>
             <div className="mt-5 grid gap-4 md:grid-cols-2">
               <div><Label>Partner Code</Label><Input value={partnerForm.partnerCode} onChange={(e) => setPartnerForm((prev) => ({ ...prev, partnerCode: e.target.value }))} /></div>
               <div><Label>Partner Name</Label><Input value={partnerForm.partnerName} onChange={(e) => setPartnerForm((prev) => ({ ...prev, partnerName: e.target.value }))} /></div>
@@ -446,6 +532,9 @@ export default function AdminRewardsPage() {
             {partners.map((partner) => {
               const performance = partnerPerformance.find((row) => row.id === partner.id);
               const linkedRewards = rewardsByPartner.get(partner.id) || [];
+              const pointsRedeemed = performance?.pointsRedeemed ?? 0;
+              const estimatedSettlement = partner.conversionRate > 0 ? pointsRedeemed / partner.conversionRate : 0;
+              const estimatedCommission = estimatedSettlement * 0.12;
               return (
                 <Card key={partner.id} className={adminPanelSoftClass}>
                   <div className="flex items-start justify-between gap-3">
@@ -458,6 +547,16 @@ export default function AdminRewardsPage() {
                     <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(1)} p-3`}><p className="text-gray-500">Redemptions</p><p className="mt-1 text-lg font-semibold text-gray-900">{performance?.redemptionCount ?? 0}</p></div>
                     <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(3)} p-3`}><p className="text-gray-500">Unique Redeemers</p><p className="mt-1 text-lg font-semibold text-gray-900">{performance?.uniqueRedeemers ?? 0}</p></div>
                     <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(2)} p-3`}><p className="text-gray-500">Points Redeemed</p><p className="mt-1 text-lg font-semibold text-gray-900">{performance?.pointsRedeemed ?? 0}</p></div>
+                  </div>
+                  <div className="mt-4 grid gap-3 md:grid-cols-2">
+                    <div className="rounded-2xl border border-[#dbe8f6] bg-white px-4 py-3">
+                      <p className="text-xs uppercase tracking-[0.18em] text-[#5f6f86]">Estimated Settlement</p>
+                      <p className="mt-2 text-lg font-semibold text-[#1A2B47]">PHP {estimatedSettlement.toFixed(0)}</p>
+                    </div>
+                    <div className="rounded-2xl border border-[#dbe8f6] bg-white px-4 py-3">
+                      <p className="text-xs uppercase tracking-[0.18em] text-[#5f6f86]">Estimated Commission</p>
+                      <p className="mt-2 text-lg font-semibold text-[#1A2B47]">PHP {estimatedCommission.toFixed(0)}</p>
+                    </div>
                   </div>
                   <div className="mt-4 flex flex-wrap gap-2">{linkedRewards.map((reward) => <Badge key={reward.reward_id} variant="outline">{reward.name}</Badge>)}{linkedRewards.length === 0 ? <span className="text-xs text-gray-500">No linked rewards yet.</span> : null}</div>
                   <div className="mt-4"><Button variant="outline" onClick={() => toggleRewardPartner(partner.id, !partner.isActive).then(async () => { await reload(); await refetch(); }).catch((toggleError) => toast.error(toggleError instanceof Error ? toggleError.message : "Unable to update partner."))}>{partner.isActive ? "Disable Partner" : "Enable Partner"}</Button></div>

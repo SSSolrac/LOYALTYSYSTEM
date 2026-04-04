@@ -195,7 +195,6 @@ export function CalendarDatePicker({
           toYear={toYear}
           month={displayMonth}
           onMonthChange={setDisplayMonth}
-          hideNavigation
           onSelect={(date) => {
             if (!date) return;
             commitDate(date);

@@ -23,20 +23,35 @@ import {
   adminPanelSoftClass,
   adminSelectClass,
 } from "../lib/page-theme";
-import { queueSmsNotification } from "../../lib/notifications";
+import { queueMemberNotification, queueSmsNotification } from "../../lib/notifications";
+import { createReengagementAction } from "../../lib/loyalty-supabase";
 import {
+  createNotificationCampaignRecord,
+  createSurveyDefinitionRecord,
+  createWinBackCampaignRecord,
+  buildMemberActivityMonitor,
   buildInactiveMemberInsights,
   exportSurveyResponsesCsv,
   getChallengeLeaderboard,
   getSegmentAudienceSize,
+  loadChallengeDefinitions,
+  loadChallengeLeaderboard as loadChallengeLeaderboardFromDb,
   loadEngagementState,
+  loadNotificationCampaigns,
+  loadNotificationTemplates,
+  loadSocialShareEvents,
+  loadSurveyDefinitions,
+  loadWinBackCampaigns,
+  launchNotificationCampaignRecord,
   notificationTemplates,
   saveEngagementState,
+  type ChallengeLeaderboardEntry,
   type ChallengeDefinition,
   type EngagementSegment,
   type EngagementState,
   type NotificationTrigger,
   type QuestionType,
+  type ShareEvent,
   type SurveyQuestion,
   type WinBackOfferType,
 } from "../../lib/member-engagement";
@@ -88,10 +103,109 @@ export default function AdminEngagementPage() {
   const [feedbackCategoryFilter, setFeedbackCategoryFilter] = useState<string>("all");
   const [feedbackRatingFilter, setFeedbackRatingFilter] = useState<string>("all");
   const [referralItems, setReferralItems] = useState<ReferralRecord[]>([]);
+  const [dbChallengeLeaderboard, setDbChallengeLeaderboard] = useState<ChallengeLeaderboardEntry[]>([]);
+  const [dbNotificationTemplates, setDbNotificationTemplates] = useState(notificationTemplates);
+  const [dbShareEvents, setDbShareEvents] = useState<ShareEvent[]>([]);
 
   useEffect(() => {
     saveEngagementState(state);
   }, [state]);
+
+  useEffect(() => {
+    let alive = true;
+    loadChallengeDefinitions()
+      .then((rows) => {
+        if (!alive || rows.length === 0) return;
+        setState((prev) => ({ ...prev, challenges: rows }));
+      })
+      .catch(() => {
+        // Keep local fallback state when challenge tables are not available.
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    loadNotificationTemplates()
+      .then((rows) => {
+        if (!alive) return;
+        setDbNotificationTemplates(rows);
+      })
+      .catch(() => {
+        if (alive) setDbNotificationTemplates(notificationTemplates);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    loadNotificationCampaigns()
+      .then((rows) => {
+        if (!alive || rows.length === 0) return;
+        setState((prev) => ({ ...prev, notificationCampaigns: rows }));
+      })
+      .catch(() => {
+        // Keep local fallback state when backend tables are unavailable.
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    loadSurveyDefinitions()
+      .then((rows) => {
+        if (!alive || rows.length === 0) return;
+        setState((prev) => ({ ...prev, surveys: rows }));
+      })
+      .catch(() => {
+        // Keep local fallback state when backend tables are unavailable.
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    loadWinBackCampaigns()
+      .then((rows) => {
+        if (!alive || rows.length === 0) return;
+        setState((prev) => ({ ...prev, winBackCampaigns: rows }));
+      })
+      .catch(() => {
+        // Keep local fallback state when backend tables are unavailable.
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    loadSocialShareEvents()
+      .then((rows) => {
+        if (!alive) return;
+        setDbShareEvents(rows);
+      })
+      .catch(() => {
+        if (alive) setDbShareEvents([]);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -125,15 +239,48 @@ export default function AdminEngagementPage() {
     () => buildInactiveMemberInsights(members, transactions, loginActivity),
     [loginActivity, members, transactions]
   );
+  const activityMonitorMembers = useMemo(
+    () => buildMemberActivityMonitor(members, transactions, loginActivity).slice(0, 3),
+    [loginActivity, members, transactions]
+  );
 
-  const totalShares = state.shareEvents.length;
-  const totalConversions = state.shareEvents.reduce((sum, item) => sum + item.conversions, 0);
+  const shareEvents = dbShareEvents.length > 0 ? dbShareEvents : state.shareEvents;
+  const totalShares = shareEvents.length;
+  const totalConversions = shareEvents.reduce((sum, item) => sum + item.conversions, 0);
   const deliveryRate = state.notificationCampaigns.reduce((sum, item) => sum + (item.sentCount ? item.deliveredCount / item.sentCount : 0), 0);
   const shareConversionRate = totalShares > 0 ? (totalConversions / totalShares) * 100 : 0;
   const selectedChallenge: ChallengeDefinition | undefined = state.challenges[0];
+
+  useEffect(() => {
+    let alive = true;
+    if (!selectedChallenge) {
+      setDbChallengeLeaderboard([]);
+      return () => {
+        alive = false;
+      };
+    }
+
+    loadChallengeLeaderboardFromDb(selectedChallenge.id)
+      .then((rows) => {
+        if (alive) setDbChallengeLeaderboard(rows);
+      })
+      .catch(() => {
+        if (alive) setDbChallengeLeaderboard([]);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [selectedChallenge?.id]);
+
   const leaderboard = useMemo(
-    () => (selectedChallenge ? getChallengeLeaderboard(selectedChallenge, members, transactions) : []),
-    [members, selectedChallenge, transactions]
+    () =>
+      dbChallengeLeaderboard.length > 0
+        ? dbChallengeLeaderboard
+        : selectedChallenge
+          ? getChallengeLeaderboard(selectedChallenge, members, transactions)
+          : [],
+    [dbChallengeLeaderboard, members, selectedChallenge, transactions]
   );
   const filteredFeedbackItems = useMemo(
     () =>
@@ -207,39 +354,65 @@ export default function AdminEngagementPage() {
       winner: "Pending" as const,
     };
 
-    setState((prev) => ({
-      ...prev,
-      notificationCampaigns: [nextCampaign, ...prev.notificationCampaigns],
-    }));
-
     try {
-      await queueSmsNotification({
-        subject: `${campaignName} (${campaignSegment})`,
-        message: variantA,
-      });
-      toast.success("Push campaign scheduled and queued.");
+      const savedCampaign = await createNotificationCampaignRecord(nextCampaign);
+      const campaignForState = savedCampaign ?? nextCampaign;
+      setState((prev) => ({
+        ...prev,
+        notificationCampaigns: [campaignForState, ...prev.notificationCampaigns],
+      }));
+
+      try {
+        await queueSmsNotification({
+          subject: `${campaignName} (${campaignSegment})`,
+          message: variantA,
+        });
+        toast.success("Push campaign scheduled and queued.");
+      } catch {
+        toast.success("Push campaign saved, but SMS queueing is unavailable right now.");
+      }
     } catch {
+      setState((prev) => ({
+        ...prev,
+        notificationCampaigns: [nextCampaign, ...prev.notificationCampaigns],
+      }));
       toast.success("Push campaign saved locally for sprint demo.");
     }
   };
 
-  const launchScheduledCampaign = (campaignId: string) => {
-    setState((prev) => ({
-      ...prev,
-      notificationCampaigns: prev.notificationCampaigns.map((item) => {
-        if (item.id !== campaignId) return item;
-        const deliveredCount = Math.max(1, Math.round(item.audienceSize * 0.94));
-        const openedCount = Math.max(1, Math.round(deliveredCount * 0.47));
-        return {
-          ...item,
-          status: "completed",
-          sentCount: item.audienceSize,
-          deliveredCount,
-          openedCount,
-          winner: openedCount / Math.max(deliveredCount, 1) > 0.4 ? "B" : "A",
-        };
-      }),
-    }));
+  const launchScheduledCampaign = async (campaignId: string) => {
+    const currentCampaign = state.notificationCampaigns.find((item) => item.id === campaignId);
+    if (!currentCampaign) return;
+    const deliveredCount = Math.max(1, Math.round(currentCampaign.audienceSize * 0.94));
+    const openedCount = Math.max(1, Math.round(deliveredCount * 0.47));
+    const nextCampaign = {
+      ...currentCampaign,
+      status: "completed" as const,
+      sentCount: currentCampaign.audienceSize,
+      deliveredCount,
+      openedCount,
+      winner: (openedCount / Math.max(deliveredCount, 1) > 0.4 ? "B" : "A") as "A" | "B",
+    };
+
+    try {
+      const savedCampaign = await launchNotificationCampaignRecord(campaignId, {
+        status: "completed",
+        sentCount: nextCampaign.sentCount,
+        deliveredCount: nextCampaign.deliveredCount,
+        openedCount: nextCampaign.openedCount,
+        winner: nextCampaign.winner,
+      });
+
+      setState((prev) => ({
+        ...prev,
+        notificationCampaigns: prev.notificationCampaigns.map((item) => (item.id === campaignId ? savedCampaign ?? nextCampaign : item)),
+      }));
+    } catch {
+      setState((prev) => ({
+        ...prev,
+        notificationCampaigns: prev.notificationCampaigns.map((item) => (item.id === campaignId ? nextCampaign : item)),
+      }));
+    }
     toast.success("Campaign launched with delivery and open-rate tracking.");
   };
 
@@ -251,60 +424,113 @@ export default function AdminEngagementPage() {
     setSurveyQuestions((prev) => prev.map((question) => (question.id === questionId ? { ...question, ...patch } : question)));
   };
 
-  const createSurvey = () => {
+  const createSurvey = async () => {
     const cleanedQuestions = surveyQuestions.filter((question) => question.prompt.trim());
     if (cleanedQuestions.length === 0) {
       toast.error("Add at least one survey question.");
       return;
     }
+    const nextSurvey = {
+      id: crypto.randomUUID(),
+      title: surveyTitle,
+      description: "Created from the engagement dashboard.",
+      segment: surveySegment,
+      bonusPoints: Math.max(0, Number(surveyBonusPoints) || 0),
+      status: "live" as const,
+      createdAt: new Date().toISOString(),
+      questions: cleanedQuestions,
+      responses: [],
+    };
 
-    setState((prev) => ({
-      ...prev,
-      surveys: [
-        {
-          id: crypto.randomUUID(),
-          title: surveyTitle,
-          description: "Created from the engagement dashboard.",
-          segment: surveySegment,
-          bonusPoints: Math.max(0, Number(surveyBonusPoints) || 0),
-          status: "live",
-          createdAt: new Date().toISOString(),
-          questions: cleanedQuestions,
-          responses: [],
-        },
-        ...prev.surveys,
-      ],
-    }));
+    try {
+      const savedSurvey = await createSurveyDefinitionRecord({
+        title: nextSurvey.title,
+        description: nextSurvey.description,
+        segment: nextSurvey.segment,
+        bonusPoints: nextSurvey.bonusPoints,
+        status: nextSurvey.status,
+        questions: nextSurvey.questions,
+      });
+
+      setState((prev) => ({
+        ...prev,
+        surveys: [savedSurvey ?? nextSurvey, ...prev.surveys],
+      }));
+    } catch {
+      setState((prev) => ({
+        ...prev,
+        surveys: [nextSurvey, ...prev.surveys],
+      }));
+    }
+
     toast.success("Survey published.");
   };
 
-  const createWinBackCampaign = () => {
+  const createWinBackCampaign = async () => {
     const targetedMembers = inactiveMembers.length;
     const responses = Math.round(targetedMembers * 0.3);
     const reengagedMembers = Math.round(targetedMembers * 0.18);
     const estimatedRevenue = reengagedMembers * 1450;
     const offerCost = Math.round(reengagedMembers * 280);
 
-    setState((prev) => ({
-      ...prev,
-      winBackCampaigns: [
-        {
-          id: crypto.randomUUID(),
-          name: winBackName,
-          segment: "Inactive 60+ Days",
-          offerType: winBackOffer,
-          offerValue: winBackValue,
-          status: "running",
-          targetedMembers,
-          responses,
-          reengagedMembers,
-          estimatedRevenue,
-          offerCost,
-          launchDate: new Date().toISOString(),
-        },
-        ...prev.winBackCampaigns,
-      ],
-    }));
+    const nextCampaign = {
+      id: crypto.randomUUID(),
+      name: winBackName,
+      segment: "Inactive 60+ Days" as EngagementSegment,
+      offerType: winBackOffer,
+      offerValue: winBackValue,
+      status: "running" as const,
+      targetedMembers,
+      responses,
+      reengagedMembers,
+      estimatedRevenue,
+      offerCost,
+      launchDate: new Date().toISOString(),
+    };
+
+    try {
+      const savedCampaign = await createWinBackCampaignRecord(nextCampaign);
+      const winBackSubject = `${winBackName} win-back offer`;
+      const winBackMessage = `We miss you. Unlock ${winBackValue} with our ${winBackOffer.toLowerCase()} offer and come back to Greenovate today.`;
+      const automationResults = await Promise.allSettled(
+        inactiveMembers.map(async (member) => {
+          const memberIdentifier = member.memberNumber || member.memberId;
+          if (!memberIdentifier) return;
+
+          await createReengagementAction({
+            memberIdentifier,
+            riskLevel: member.riskLevel,
+            actionType: "win_back_offer",
+            recommendedAction: `${winBackOffer}: ${winBackValue}`,
+            actionNotes: `Campaign ${winBackName} sent to inactive member segment.`,
+            status: "sent",
+          });
+
+          await queueMemberNotification({
+            memberId: memberIdentifier,
+            channel: "push",
+            subject: winBackSubject,
+            message: winBackMessage,
+            isTransactional: false,
+          });
+        })
+      );
+
+      const failedAutomationCount = automationResults.filter((result) => result.status === "rejected").length;
+      setState((prev) => ({
+        ...prev,
+        winBackCampaigns: [savedCampaign ?? nextCampaign, ...prev.winBackCampaigns],
+      }));
+      if (failedAutomationCount > 0) {
+        toast.warning(`Win-back automation launched, but ${failedAutomationCount} member sends could not be queued.`);
+        return;
+      }
+    } catch {
+      setState((prev) => ({
+        ...prev,
+        winBackCampaigns: [nextCampaign, ...prev.winBackCampaigns],
+      }));
+    }
     toast.success("Win-back automation launched.");
   };
 
@@ -637,7 +863,7 @@ export default function AdminEngagementPage() {
           <Card className={adminPanelClass}>
             <h2 className="text-xl font-semibold text-gray-900">Templates and Tracking</h2>
             <div className="mt-5 grid gap-3 md:grid-cols-2">
-              {notificationTemplates.map((template) => (
+              {dbNotificationTemplates.map((template) => (
                 <button
                   key={template.id}
                   type="button"
@@ -793,7 +1019,7 @@ export default function AdminEngagementPage() {
             </div>
 
             <div className="mt-6 space-y-3">
-              {state.shareEvents.map((event) => (
+              {shareEvents.map((event) => (
                 <div key={event.id} className="rounded-2xl border border-[#eadcff] bg-white p-4 shadow-[0_8px_22px_rgba(16,33,58,0.03)]">
                   <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
                     <div>
@@ -933,6 +1159,11 @@ export default function AdminEngagementPage() {
                   </div>
                 </div>
               ))}
+              {state.surveys.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#eadcff] bg-[#fcfaff] p-6 text-center text-sm text-[#7b6d8d]">
+                  No survey definitions are available yet. Publish a survey on the left and the response summary cards will appear here.
+                </div>
+              ) : null}
             </div>
           </Card>
         </div>
@@ -962,6 +1193,35 @@ export default function AdminEngagementPage() {
                   </div>
                 </div>
               ))}
+              {inactiveMembers.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#f5dcc3] bg-[#fffaf5] p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="font-semibold text-gray-900">Activity monitor snapshot</p>
+                      <p className="mt-1 text-sm text-gray-500">Showing the least recently active members right now.</p>
+                    </div>
+                    <Badge className="bg-[#eef6ff] text-[#24507a]">No inactive members</Badge>
+                  </div>
+
+                  <div className="mt-4 space-y-3">
+                    {activityMonitorMembers.map((member) => (
+                      <div key={member.memberId} className="rounded-2xl border border-[#f5dcc3] bg-white p-4 shadow-[0_8px_22px_rgba(16,33,58,0.03)]">
+                        <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+                          <div>
+                            <p className="font-semibold text-gray-900">{member.memberName}</p>
+                            <p className="text-sm text-gray-500">
+                              {member.memberNumber} • {member.tier} • {member.daysSinceLastActivity} days since last activity
+                            </p>
+                          </div>
+                          <Badge className={member.activityStatus === "Inactive" ? "bg-[#fee2e2] text-[#b91c1c]" : member.activityStatus === "At Risk" ? "bg-[#fff7ed] text-[#c2410c]" : "bg-[#e6f8fa] text-[#0f5f65]"}>
+                            {member.activityStatus}
+                          </Badge>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             <div className="mt-6 rounded-2xl border border-[#f5dcc3] bg-white p-4 shadow-[0_8px_22px_rgba(16,33,58,0.03)]">
@@ -1023,8 +1283,9 @@ export default function AdminEngagementPage() {
                         <p className="text-xl font-bold text-gray-900">{responseRate.toFixed(0)}%</p>
                       </div>
                       <div className="rounded-xl border border-[#f5dcc3] bg-[#fff7ed] p-3">
-                        <p className="text-xs text-gray-500">Re-engaged</p>
-                        <p className="text-xl font-bold text-gray-900">{reengagementRate.toFixed(0)}%</p>
+                        <p className="text-xs text-gray-500">Re-engaged count</p>
+                        <p className="text-xl font-bold text-gray-900">{campaign.reengagedMembers}</p>
+                        <p className="mt-1 text-xs text-gray-500">{reengagementRate.toFixed(0)}% of targeted members</p>
                       </div>
                       <div className="rounded-xl border border-[#f5dcc3] bg-[#fff7ed] p-3">
                         <p className="text-xs text-gray-500">ROI</p>

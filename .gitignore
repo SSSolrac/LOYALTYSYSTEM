@@ -10,3 +10,4 @@ dist/
 !README.md
 !AGENTS.md
 supabase/
+*.sql
