@@ -108,10 +108,10 @@ export function CalendarDatePicker({
           type="button"
           aria-label={placeholder}
           className={cn(
-            variant === "default"
+                variant === "default"
               ? cn(
                   adminInputClass,
-                  "flex items-center justify-between gap-3 border-[#c8daf5] bg-[linear-gradient(180deg,#ffffff_0%,#f5f9ff_100%)] px-4 text-left font-normal text-[#10213a] shadow-[0_8px_20px_rgba(26,43,71,0.08)] hover:border-[#aac9ef] hover:bg-[linear-gradient(180deg,#ffffff_0%,#eef5ff_100%)] hover:text-[#10213a]"
+                  "flex h-[54px] items-center justify-between gap-3 border-[#c8daf5] bg-[linear-gradient(180deg,#ffffff_0%,#f5f9ff_100%)] px-4 text-left font-normal text-[#10213a] shadow-[0_8px_20px_rgba(26,43,71,0.08)] hover:border-[#aac9ef] hover:bg-[linear-gradient(180deg,#ffffff_0%,#eef5ff_100%)] hover:text-[#10213a]"
                 )
               : "flex h-[54px] w-full items-center justify-between gap-3 rounded-xl border border-transparent bg-[#dbe4f2] px-4 py-3 text-left font-normal text-[#10213a] transition-all outline-none focus-visible:ring-2 focus-visible:ring-[#1bb9d3] focus-visible:border-transparent hover:border-transparent hover:bg-[#dbe4f2]",
             !value && "text-[#6b7b93]",
@@ -232,4 +232,3 @@ export function CalendarDatePicker({
     </Popover>
   );
 }
-

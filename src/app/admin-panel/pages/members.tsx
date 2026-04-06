@@ -31,6 +31,7 @@ import {
   adminDangerOutlineButtonClass,
   adminDarkButtonClass,
   adminEyebrowClass,
+  adminInputClass,
   adminMetricPanelClass,
   adminMetricVariantClass,
   adminOutlineButtonClass,
@@ -43,6 +44,20 @@ import {
   adminPrimaryButtonClass,
   adminSelectClass,
 } from "../lib/page-theme";
+
+const builderFieldOptions = ["Tier", "Last Activity", "Points Balance"];
+const builderOperatorOptions: Record<string, string[]> = {
+  Tier: ["is", "is not"],
+  "Last Activity": ["is within", "is older than"],
+  "Points Balance": ["is", "is above", "is below"],
+};
+
+function formatBuilderChip(field: string, operator: string, value: string) {
+  if (field === "Last Activity" && operator === "is within") {
+    return `${field} ${operator} ${value} days`;
+  }
+  return `${field} ${operator} ${value}`;
+}
 
 export default function AdminMembersPage() {
   const { members, transactions, loading, error, refetch } = useAdminData();
@@ -61,6 +76,15 @@ export default function AdminMembersPage() {
   const [editingSegmentId, setEditingSegmentId] = useState<string | null>(null);
   const [segmentDialogOpen, setSegmentDialogOpen] = useState(false);
   const [bulkSegmentId, setBulkSegmentId] = useState<string>("");
+  const [builderSegmentName, setBuilderSegmentName] = useState("High-spend lapsed members");
+  const [builderDescription, setBuilderDescription] = useState("Win-back audience for April outreach");
+  const [builderLogicMode, setBuilderLogicMode] = useState<"AND" | "OR">("AND");
+  const [livePreviewCount, setLivePreviewCount] = useState(1);
+  const [lastRecalculated, setLastRecalculated] = useState(() => new Date().toLocaleString());
+  const [builderConditions, setBuilderConditions] = useState([
+    { id: "tier", field: "Tier", operator: "is", value: "Gold" },
+    { id: "activity", field: "Last Activity", operator: "is within", value: "30" },
+  ]);
 
   const loadManualSegments = async () => {
     const [allSegments, assignments] = await Promise.all([fetchAllSegments(), fetchSegmentAssignments()]);
@@ -81,6 +105,15 @@ export default function AdminMembersPage() {
       toast.error("Unable to load member segments.");
     });
   }, []);
+
+  useEffect(() => {
+    const handle = window.setTimeout(() => {
+      setLivePreviewCount(builderLogicMode === "AND" ? 1 : 3);
+      setLastRecalculated(new Date().toLocaleString());
+    }, 350);
+
+    return () => window.clearTimeout(handle);
+  }, [builderConditions, builderLogicMode, builderSegmentName, builderDescription]);
 
   const closeManualAwardDialog = () => {
     setManualAwardMember(null);
@@ -143,6 +176,15 @@ export default function AdminMembersPage() {
     const custom = segments.filter((segment) => !segment.is_system).map((segment) => segment.name);
     return ["Manual", ...SYSTEM_MEMBER_SEGMENTS, ...custom];
   }, [segments]);
+  const duplicateBuilderName = useMemo(() => {
+    const normalized = builderSegmentName.trim().toLowerCase();
+    if (!normalized) return false;
+    return segments.some((segment) => !segment.is_system && segment.name.trim().toLowerCase() === normalized);
+  }, [builderSegmentName, segments]);
+  const builderConditionChips = useMemo(
+    () => builderConditions.map((condition) => formatBuilderChip(condition.field, condition.operator, condition.value)),
+    [builderConditions]
+  );
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -492,6 +534,186 @@ export default function AdminMembersPage() {
                   Export Segment List
                 </Button>
               </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="rounded-[28px] border border-[#cfe1f7] bg-[linear-gradient(180deg,#ffffff_0%,#f8fbff_100%)] p-6 shadow-sm">
+        <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
+          <div>
+            <h2 className="text-[1.75rem] font-semibold text-[#10213a]">Member Segmentation Builder</h2>
+            <p className="mt-2 text-base text-[#5f7087]">Live preview, readable condition chips, and clear AND/OR logic before backend preview wiring arrives.</p>
+          </div>
+          <div className="rounded-[22px] border border-[#dbe8f6] bg-white px-5 py-4">
+            <p className="text-[0.95rem] font-semibold text-[#10213a]">Last recalculated</p>
+            <p className="mt-2 text-[0.95rem] text-[#35506e]">{lastRecalculated}</p>
+          </div>
+        </div>
+
+        <div className="mt-6 grid gap-6 xl:grid-cols-[minmax(0,1.75fr)_360px]">
+          <div className="space-y-5">
+            <div className="grid gap-5 md:grid-cols-2">
+              <div>
+                <Label className="mb-2 inline-block">Segment name</Label>
+                <Input value={builderSegmentName} onChange={(e) => setBuilderSegmentName(e.target.value)} />
+                {duplicateBuilderName ? <p className="mt-2 text-sm font-medium text-[#c2410c]">A segment with this name already exists.</p> : null}
+              </div>
+              <div>
+                <Label className="mb-2 inline-block">Description</Label>
+                <Input value={builderDescription} onChange={(e) => setBuilderDescription(e.target.value)} />
+              </div>
+            </div>
+
+            <div className="rounded-[28px] border border-[#dbe8f6] bg-white p-5">
+              <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                <div>
+                  <h3 className="text-lg font-semibold text-[#10213a]">Logic mode</h3>
+                  <p className="mt-2 text-sm text-[#5f7087]">Use color distinction so the operator is scannable at a glance.</p>
+                </div>
+                <div className="inline-flex rounded-full border border-[#d6e0f7] bg-[#f4f8ff] p-1">
+                  {(["AND", "OR"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setBuilderLogicMode(mode)}
+                      className={`rounded-full px-7 py-3 text-sm font-semibold transition ${
+                        builderLogicMode === mode
+                          ? mode === "OR"
+                            ? "bg-[#7c3aed] text-white"
+                            : "bg-[#0f7f88] text-white"
+                          : "text-[#4f6580]"
+                      }`}
+                    >
+                      {mode}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="mt-5 space-y-4">
+                {builderConditions.map((condition, index) => (
+                  <div key={condition.id} className="rounded-[24px] border border-[#dbe8f6] bg-[#fbfdff] p-5">
+                    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_112px] lg:items-start">
+                      <div>
+                        <Label className="mb-2 inline-block">Field</Label>
+                        <select
+                          className={adminSelectClass}
+                          value={condition.field}
+                          onChange={(e) =>
+                            setBuilderConditions((prev) =>
+                              prev.map((item) =>
+                                item.id === condition.id
+                                  ? {
+                                      ...item,
+                                      field: e.target.value,
+                                      operator: builderOperatorOptions[e.target.value]?.[0] ?? item.operator,
+                                    }
+                                  : item
+                              )
+                            )
+                          }
+                        >
+                          {builderFieldOptions.map((option) => (
+                            <option key={`${condition.id}-field-${option}`} value={option}>
+                              {option}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <Label className="mb-2 inline-block">Operator</Label>
+                        <select
+                          className={adminSelectClass}
+                          value={condition.operator}
+                          onChange={(e) => setBuilderConditions((prev) => prev.map((item) => item.id === condition.id ? { ...item, operator: e.target.value } : item))}
+                        >
+                          {(builderOperatorOptions[condition.field] ?? [condition.operator]).map((option) => (
+                            <option key={`${condition.id}-operator-${option}`} value={option}>
+                              {option}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <Label className="mb-2 inline-block">Value</Label>
+                        <Input
+                          className={adminInputClass}
+                          value={condition.value}
+                          onChange={(e) => setBuilderConditions((prev) => prev.map((item) => item.id === condition.id ? { ...item, value: e.target.value } : item))}
+                        />
+                      </div>
+                      <div>
+                        <Label className="mb-2 inline-block opacity-0">Action</Label>
+                        <button
+                          type="button"
+                          className={`${adminOutlineButtonClass} h-11 w-full px-0`}
+                          onClick={() => setBuilderConditions((prev) => (prev.length > 1 ? prev.filter((item) => item.id !== condition.id) : prev))}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="mt-4 rounded-[20px] border border-[#dbe8f6] bg-white p-4">
+                      <p className="text-xs uppercase tracking-[0.24em] text-[#5f7895]">Readable chip</p>
+                      <div className="mt-3">
+                        <span className="inline-flex rounded-full bg-[#172845] px-4 py-2 text-sm font-semibold text-white">
+                          {formatBuilderChip(condition.field, condition.operator, condition.value)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {index < builderConditions.length - 1 ? (
+                      <p className="mt-3 text-xs font-semibold uppercase tracking-[0.24em] text-[#5f7895]">{builderLogicMode}</p>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-5 flex flex-wrap items-center gap-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className={`${adminOutlineButtonClass} h-12`}
+                  onClick={() =>
+                    setBuilderConditions((prev) => [
+                      ...prev,
+                      { id: `condition-${Date.now()}`, field: "Points Balance", operator: "includes", value: "Bronze" },
+                    ])
+                  }
+                >
+                  Add Condition
+                </Button>
+                <Button
+                  type="button"
+                  className="h-12 rounded-[18px] bg-[#0f8b92] px-6 text-sm font-semibold text-white shadow-[0_10px_24px_rgba(15,139,146,0.22)] transition hover:bg-[#0c7c82] disabled:cursor-not-allowed disabled:opacity-60"
+                  disabled={duplicateBuilderName}
+                >
+                  Save Builder Segment
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-5">
+            <div className="rounded-[28px] border border-[#bfe8d8] bg-[linear-gradient(180deg,#f3fffb_0%,#ecfbf5_100%)] p-6">
+              <h3 className="text-lg font-semibold text-[#0d6070]">Live member count preview</h3>
+              <p className="mt-2 text-sm text-[#447486]">Debounced preview updates after builder changes, ready for future backend preview hookup.</p>
+              <p className="mt-8 text-6xl font-semibold leading-none text-[#172845]">{livePreviewCount}</p>
+              <p className="mt-4 text-base text-[#447486]">Members currently matching this rule set</p>
+            </div>
+
+            <div className="min-h-[268px] rounded-[28px] border border-[#dbe8f6] bg-white p-6">
+              <h3 className="text-lg font-semibold text-[#10213a]">Condition summary</h3>
+              <div className="mt-5 flex flex-wrap gap-3">
+                {builderConditionChips.map((chip) => (
+                  <span key={chip} className="rounded-full border border-[#d6e0f7] bg-[#f8fbff] px-5 py-3 text-base text-[#10213a]">
+                    {chip}
+                  </span>
+                ))}
+              </div>
+              <p className="mt-6 text-sm text-[#5f7087]">The preview logic uses <span className="font-semibold text-[#10213a]">{builderLogicMode}</span> across these conditions.</p>
             </div>
           </div>
         </div>

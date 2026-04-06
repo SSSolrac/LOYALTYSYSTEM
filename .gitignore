@@ -9,5 +9,8 @@ dist/
 *.md
 !README.md
 !AGENTS.md
+!JIAN_REYES_SPRINT4_RECREATE_PROMPT.md
 supabase/
 *.sql
+tsconfig.tsbuildinfo
+/git

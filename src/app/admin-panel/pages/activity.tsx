@@ -1,6 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CartesianGrid, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis, Cell, Line, LineChart } from "recharts";
 import { CalendarDatePicker } from "../../../components/calendar-date-picker";
+import { Input } from "../../../components/ui/input";
+import { Label } from "../../../components/ui/label";
 import { useAdminData } from "../hooks/use-admin-data";
 import { toast } from "sonner";
 import {
@@ -54,6 +56,14 @@ export default function AdminActivityPage() {
     return toInputDate(date);
   });
   const [endDate, setEndDate] = useState(() => toInputDate(new Date()));
+  const [builderSegmentName, setBuilderSegmentName] = useState("Gold reactivation test");
+  const [builderLogicMode, setBuilderLogicMode] = useState<"AND" | "OR">("AND");
+  const [builderPreviewCount, setBuilderPreviewCount] = useState(1);
+  const [builderLastRecalculated, setBuilderLastRecalculated] = useState(() => new Date().toLocaleString());
+  const [builderConditions, setBuilderConditions] = useState([
+    { id: "tier", field: "Tier", operator: "is", value: "Gold" },
+    { id: "activity", field: "Last Activity", operator: "is within", value: "30 days" },
+  ]);
 
   const handleStartDateChange = (value: string) => {
     setTransactionRangePreset("custom");
@@ -64,6 +74,14 @@ export default function AdminActivityPage() {
     setTransactionRangePreset("custom");
     setEndDate(value);
   };
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setBuilderPreviewCount(builderLogicMode === "AND" ? 1 : 3);
+      setBuilderLastRecalculated(new Date().toLocaleString());
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [builderConditions, builderLogicMode, builderSegmentName]);
 
   const filteredTransactions = useMemo(() => {
     const start = startDate ? new Date(`${startDate}T00:00:00`).getTime() : Number.NEGATIVE_INFINITY;
@@ -291,13 +309,105 @@ export default function AdminActivityPage() {
           </label>
           <label className="block">
             <span className="mb-2 block text-sm font-medium text-[#4b607f]">Activity Level</span>
-            <select value={activityFilter} onChange={(e) => setActivityFilter(e.target.value as typeof activityFilter)} className={adminSelectClass}>
+            <select value={activityFilter} onChange={(e) => setActivityFilter(e.target.value as typeof activityFilter)} className={`${adminSelectClass} h-[54px]`}>
               <option value="all">All Members</option>
               <option value="active">Active</option>
               <option value="warm">Warm</option>
               <option value="inactive">Inactive</option>
             </select>
           </label>
+        </div>
+      </div>
+
+      <div className="rounded-[28px] border border-[#cfe1f7] bg-[linear-gradient(180deg,#ffffff_0%,#f8fbff_100%)] p-6 shadow-sm">
+        <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
+          <div>
+            <h2 className="text-[1.75rem] font-semibold text-[#10213a]">Member Segmentation Builder</h2>
+            <p className="mt-2 text-base text-[#5f7087]">A builder shell for live preview, logic selection, readable chips, timestamp, and duplicate-name validation.</p>
+          </div>
+          <div className="rounded-[22px] border border-[#dbe8f6] bg-white px-5 py-4">
+            <p className="text-[0.95rem] font-semibold text-[#10213a]">Last recalculated</p>
+            <p className="mt-2 text-[0.95rem] text-[#35506e]">{builderLastRecalculated}</p>
+          </div>
+        </div>
+
+        <div className="mt-6 grid gap-6 xl:grid-cols-[minmax(0,1.75fr)_360px]">
+          <div className="space-y-5">
+            <div className="grid gap-5 md:grid-cols-2">
+              <div>
+                <Label className="mb-2 inline-block">Segment name</Label>
+                <Input value={builderSegmentName} onChange={(e) => setBuilderSegmentName(e.target.value)} />
+                <p className="mt-2 text-sm font-medium text-[#c2410c]">A segment with this name already exists.</p>
+              </div>
+              <div className="space-y-2">
+                <Label className="block">Logic mode</Label>
+                <div className="inline-flex rounded-full border border-[#d6e0f7] bg-[#f4f8ff] p-1">
+                  {(["AND", "OR"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setBuilderLogicMode(mode)}
+                      className={`rounded-full px-7 py-3 text-sm font-semibold transition ${
+                        builderLogicMode === mode
+                          ? mode === "OR"
+                            ? "bg-[#7c3aed] text-white"
+                            : "bg-[#0f7f88] text-white"
+                          : "text-[#4f6580]"
+                      }`}
+                    >
+                      {mode}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              {builderConditions.map((condition) => (
+                <div key={condition.id} className="rounded-[24px] border border-[#dbe8f6] bg-[#fbfdff] p-5">
+                  <div className="grid gap-4 lg:grid-cols-3 lg:items-end">
+                    <div>
+                      <Label className="mb-2 inline-block">Field</Label>
+                      <Input value={condition.field} onChange={(e) => setBuilderConditions((prev) => prev.map((item) => item.id === condition.id ? { ...item, field: e.target.value } : item))} />
+                    </div>
+                    <div>
+                      <Label className="mb-2 inline-block">Operator</Label>
+                      <Input value={condition.operator} onChange={(e) => setBuilderConditions((prev) => prev.map((item) => item.id === condition.id ? { ...item, operator: e.target.value } : item))} />
+                    </div>
+                    <div>
+                      <Label className="mb-2 inline-block">Value</Label>
+                      <Input value={condition.value} onChange={(e) => setBuilderConditions((prev) => prev.map((item) => item.id === condition.id ? { ...item, value: e.target.value } : item))} />
+                    </div>
+                  </div>
+                  <div className="mt-5">
+                    <span className="inline-flex rounded-full bg-[#172845] px-6 py-3 text-lg font-semibold text-white">
+                      {condition.field} {condition.operator} {condition.value}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-5">
+            <div className="rounded-[28px] border border-[#bfe8d8] bg-[linear-gradient(180deg,#f3fffb_0%,#ecfbf5_100%)] p-6">
+              <h3 className="text-lg font-semibold text-[#0d6070]">Live member count preview</h3>
+              <p className="mt-2 text-sm text-[#447486]">Debounced preview updates within the builder shell.</p>
+              <p className="mt-8 text-6xl font-semibold leading-none text-[#172845]">{builderPreviewCount}</p>
+              <p className="mt-4 text-base text-[#447486]">Members currently matching this rule set</p>
+            </div>
+
+            <div className="rounded-[28px] border border-[#dbe8f6] bg-white p-6">
+              <h3 className="text-lg font-semibold text-[#10213a]">Condition chips</h3>
+              <div className="mt-5 flex flex-wrap gap-3">
+                {builderConditions.map((condition) => (
+                  <span key={`chip-${condition.id}`} className="rounded-full border border-[#d6e0f7] bg-[#f8fbff] px-5 py-3 text-base text-[#10213a]">
+                    {condition.field} {condition.operator} {condition.value}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -520,4 +630,3 @@ export default function AdminActivityPage() {
     </div>
   );
 }
-

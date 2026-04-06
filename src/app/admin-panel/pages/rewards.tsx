@@ -48,6 +48,8 @@ function toInputDate(value: Date) {
 }
 
 type RewardsTab = "overview" | "campaigns" | "flash" | "partners";
+type CampaignWizardStep = 1 | 2 | 3;
+type CampaignPerformanceTab = "overview" | "audience" | "engagement" | "financials";
 
 const rewardsTabs: { value: RewardsTab; label: string; hash: string }[] = [
   { value: "overview", label: "Overview", hash: "#rewards-overview" },
@@ -65,6 +67,16 @@ export default function AdminRewardsPage() {
   const [partnerPerformance, setPartnerPerformance] = useState<RewardPartnerPerformance[]>([]);
   const [savingCampaign, setSavingCampaign] = useState(false);
   const [savingPartner, setSavingPartner] = useState(false);
+  const [campaignWizardStep, setCampaignWizardStep] = useState<CampaignWizardStep>(1);
+  const [campaignPerformanceTab, setCampaignPerformanceTab] = useState<CampaignPerformanceTab>("overview");
+  const [selectedCampaignId, setSelectedCampaignId] = useState<string>("");
+  const [performanceWindow, setPerformanceWindow] = useState<"7d" | "30d" | "90d">("30d");
+  const [campaignStatusFilter, setCampaignStatusFilter] = useState<"all" | "active" | "draft" | "paused" | "completed">("all");
+  const [abTestEnabled, setAbTestEnabled] = useState(true);
+  const [abAudienceSplit, setAbAudienceSplit] = useState("50 / 50");
+  const [abSuccessMetric, setAbSuccessMetric] = useState("redemption_rate");
+  const [variantAName, setVariantAName] = useState("Default banner");
+  const [variantBName, setVariantBName] = useState("Urgency banner");
   const [campaignForm, setCampaignForm] = useState({
     campaignCode: "",
     campaignName: "",
@@ -218,6 +230,49 @@ export default function AdminRewardsPage() {
 
     return { ...totals, topPartner };
   }, [partnerPerformance, partners]);
+  const selectedCampaign = useMemo(
+    () => campaigns.find((campaign) => String(campaign.id) === selectedCampaignId) ?? campaigns[0] ?? null,
+    [campaigns, selectedCampaignId]
+  );
+  const selectedCampaignPerformance = useMemo(() => {
+    if (!selectedCampaign) return null;
+    return campaignPerformanceById.get(selectedCampaign.id) ?? null;
+  }, [campaignPerformanceById, selectedCampaign]);
+  const campaignListRows = useMemo(
+    () =>
+      campaigns.map((campaign) => {
+        const performance = campaignPerformanceById.get(campaign.id);
+        const pointsAwarded = performance?.pointsAwarded ?? 0;
+        const redemptions = performance?.redemptionCount ?? 0;
+        const roi = pointsAwarded > 0 ? ((redemptions * 125) / pointsAwarded) * 100 : 0;
+        const redemptionRate = performance?.trackedTransactions
+          ? (redemptions / performance.trackedTransactions) * 100
+          : redemptions > 0
+          ? 100
+          : 0;
+
+        return {
+          campaign,
+          performance,
+          roi,
+          redemptionRate,
+        };
+      }),
+    [campaignPerformanceById, campaigns]
+  );
+  const visibleCampaignListRows = useMemo(
+    () =>
+      campaignListRows.filter(({ campaign }) =>
+        campaignStatusFilter === "all" ? true : campaign.status === campaignStatusFilter
+      ),
+    [campaignListRows, campaignStatusFilter]
+  );
+
+  useEffect(() => {
+    if (!selectedCampaignId && campaigns[0]?.id) {
+      setSelectedCampaignId(String(campaigns[0].id));
+    }
+  }, [campaigns, selectedCampaignId]);
 
   const handleSaveCampaign = async () => {
     if (!campaignForm.campaignCode.trim() || !campaignForm.campaignName.trim()) {
@@ -383,67 +438,215 @@ export default function AdminRewardsPage() {
 
         <TabsContent value="campaigns" className="space-y-6">
           <Card className={adminPanelClass}>
-            <h2 className="text-xl font-semibold text-gray-900">Campaign Creation UI</h2>
-            <p className="text-sm text-gray-500 mt-1">Create bonus points, multiplier events, and flash-sale campaigns.</p>
-            <div className="mt-5 grid gap-4 md:grid-cols-2">
-              <div><Label>Campaign Code</Label><Input value={campaignForm.campaignCode} onChange={(e) => setCampaignForm((prev) => ({ ...prev, campaignCode: e.target.value }))} /></div>
-              <div><Label>Campaign Name</Label><Input value={campaignForm.campaignName} onChange={(e) => setCampaignForm((prev) => ({ ...prev, campaignName: e.target.value }))} /></div>
-              <div><Label>Type</Label><select className={adminSelectClass} value={campaignForm.campaignType} onChange={(e) => setCampaignForm((prev) => ({ ...prev, campaignType: e.target.value as typeof campaignForm.campaignType }))}><option value="bonus_points">Bonus points</option><option value="multiplier_event">Multiplier event</option><option value="flash_sale">Flash sale</option></select></div>
-              <div><Label>Reward Link</Label><select className={adminSelectClass} value={campaignForm.rewardId} onChange={(e) => setCampaignForm((prev) => ({ ...prev, rewardId: e.target.value }))}><option value="">No linked reward</option>{rewardsCatalog.map((reward) => <option key={reward.id ?? reward.reward_id} value={String(reward.id ?? "")}>{reward.name}</option>)}</select></div>
-              <div><Label>Multiplier</Label><Input type="number" step="0.01" value={campaignForm.multiplier} onChange={(e) => setCampaignForm((prev) => ({ ...prev, multiplier: e.target.value }))} /></div>
-              <div><Label>Bonus Points</Label><Input type="number" value={campaignForm.bonusPoints} onChange={(e) => setCampaignForm((prev) => ({ ...prev, bonusPoints: e.target.value }))} /></div>
-              <div><Label>Minimum Purchase</Label><Input type="number" step="0.01" value={campaignForm.minimumPurchaseAmount} onChange={(e) => setCampaignForm((prev) => ({ ...prev, minimumPurchaseAmount: e.target.value }))} /></div>
-              <div><Label>Flash Quantity Limit</Label><Input type="number" value={campaignForm.flashSaleQuantityLimit} onChange={(e) => setCampaignForm((prev) => ({ ...prev, flashSaleQuantityLimit: e.target.value }))} /></div>
-              <div><Label>Product Scope</Label><Input value={campaignForm.productScope} onChange={(e) => setCampaignForm((prev) => ({ ...prev, productScope: e.target.value }))} placeholder="pastry, beverage" /></div>
-              <div><Label>Eligible Tiers</Label><Input value={campaignForm.eligibleTiers} onChange={(e) => setCampaignForm((prev) => ({ ...prev, eligibleTiers: e.target.value }))} placeholder="Bronze,Silver,Gold" /></div>
-              <div>
-                <Label>Start</Label>
-                <CalendarDateTimePicker
-                  value={campaignForm.startsAt}
-                  onChange={(value) => setCampaignForm((prev) => ({ ...prev, startsAt: value }))}
-                  placeholder="Select start date"
-                />
-              </div>
-              <div>
-                <Label>End</Label>
-                <CalendarDateTimePicker
-                  value={campaignForm.endsAt}
-                  onChange={(value) => setCampaignForm((prev) => ({ ...prev, endsAt: value }))}
-                  placeholder="Select end date"
-                />
-              </div>
+            <h2 className="text-xl font-semibold text-gray-900">Campaign Creation Wizard</h2>
+            <p className="text-sm leading-5 text-gray-500">Create campaigns in three guided steps so the setup flow is lighter and easier to scan.</p>
+
+            <div className="mt-5 grid gap-4 lg:grid-cols-3">
+              {[
+                { step: 1 as CampaignWizardStep, title: "Basic Info", description: "Name, type, and campaign messaging." },
+                { step: 2 as CampaignWizardStep, title: "Targeting", description: "Audience rules and A/B setup." },
+                { step: 3 as CampaignWizardStep, title: "Budget & Schedule", description: "Incentives, limits, and launch timing." },
+              ].map((item) => {
+                const isActive = campaignWizardStep === item.step;
+                return (
+                  <button
+                    key={item.step}
+                    type="button"
+                    onClick={() => setCampaignWizardStep(item.step)}
+                    className={`rounded-[28px] border p-5 text-left transition ${
+                      isActive
+                        ? "border-[#1A2B47] bg-[#172845] text-white shadow-[0_18px_36px_rgba(16,33,58,0.16)]"
+                        : "border-[#d6e0f7] bg-[linear-gradient(180deg,#ffffff_0%,#f7fbff_100%)] text-[#10213a]"
+                    }`}
+                  >
+                    <p className={`text-xs font-semibold uppercase tracking-[0.24em] ${isActive ? "text-white/70" : "text-[#5f7895]"}`}>Step {item.step}</p>
+                    <p className="mt-4 text-[1.05rem] font-semibold">{item.title}</p>
+                    <p className={`mt-2 text-sm ${isActive ? "text-white/80" : "text-[#47617f]"}`}>{item.description}</p>
+                  </button>
+                );
+              })}
             </div>
-            <div className="mt-4"><Label>Description</Label><Textarea rows={3} value={campaignForm.description} onChange={(e) => setCampaignForm((prev) => ({ ...prev, description: e.target.value }))} /></div>
-            <div className="mt-4 grid gap-4 md:grid-cols-2">
-              <div><Label>Banner Title</Label><Input value={campaignForm.bannerTitle} onChange={(e) => setCampaignForm((prev) => ({ ...prev, bannerTitle: e.target.value }))} /></div>
-              <div><Label>Countdown Label</Label><Input value={campaignForm.countdownLabel} onChange={(e) => setCampaignForm((prev) => ({ ...prev, countdownLabel: e.target.value }))} /></div>
+
+            {campaignWizardStep === 1 ? (
+              <div className="mt-6 rounded-[28px] border border-[#dbe8f6] bg-[linear-gradient(180deg,#ffffff_0%,#f7fbff_100%)] p-6">
+                <div className="grid gap-4 md:grid-cols-2">
+                  <div><Label className="mb-2 inline-block">Campaign Code</Label><Input value={campaignForm.campaignCode} onChange={(e) => setCampaignForm((prev) => ({ ...prev, campaignCode: e.target.value }))} /></div>
+                  <div><Label className="mb-2 inline-block">Campaign Name</Label><Input value={campaignForm.campaignName} onChange={(e) => setCampaignForm((prev) => ({ ...prev, campaignName: e.target.value }))} /></div>
+                  <div><Label className="mb-2 inline-block">Type</Label><select className={adminSelectClass} value={campaignForm.campaignType} onChange={(e) => setCampaignForm((prev) => ({ ...prev, campaignType: e.target.value as typeof campaignForm.campaignType }))}><option value="bonus_points">Bonus points</option><option value="multiplier_event">Multiplier event</option><option value="flash_sale">Flash sale</option></select></div>
+                  <div><Label className="mb-2 inline-block">Reward Link</Label><select className={adminSelectClass} value={campaignForm.rewardId} onChange={(e) => setCampaignForm((prev) => ({ ...prev, rewardId: e.target.value }))}><option value="">No linked reward</option>{rewardsCatalog.map((reward) => <option key={reward.id ?? reward.reward_id} value={String(reward.id ?? "")}>{reward.name}</option>)}</select></div>
+                </div>
+                <div className="mt-4"><Label className="mb-2 inline-block">Description</Label><Textarea rows={3} value={campaignForm.description} onChange={(e) => setCampaignForm((prev) => ({ ...prev, description: e.target.value }))} /></div>
+                <div className="mt-4 grid gap-4 md:grid-cols-2">
+                  <div><Label className="mb-2 inline-block">Banner Title</Label><Input value={campaignForm.bannerTitle} onChange={(e) => setCampaignForm((prev) => ({ ...prev, bannerTitle: e.target.value }))} /></div>
+                  <div><Label className="mb-2 inline-block">Banner Message</Label><Input value={campaignForm.bannerMessage} onChange={(e) => setCampaignForm((prev) => ({ ...prev, bannerMessage: e.target.value }))} /></div>
+                </div>
+              </div>
+            ) : null}
+
+            {campaignWizardStep === 2 ? (
+              <div className="mt-6 space-y-4">
+                <div className="rounded-[28px] border border-[#dbe8f6] bg-[linear-gradient(180deg,#ffffff_0%,#f7fbff_100%)] p-6">
+                  <div className="grid gap-4 md:grid-cols-2">
+                    <div><Label className="mb-2 inline-block">Product Scope</Label><Input value={campaignForm.productScope} onChange={(e) => setCampaignForm((prev) => ({ ...prev, productScope: e.target.value }))} placeholder="pastry, beverage" /></div>
+                    <div><Label className="mb-2 inline-block">Eligible Tiers</Label><Input value={campaignForm.eligibleTiers} onChange={(e) => setCampaignForm((prev) => ({ ...prev, eligibleTiers: e.target.value }))} placeholder="Bronze,Silver,Gold" /></div>
+                  </div>
+                </div>
+                <div className="rounded-[28px] border border-[#d9cef8] bg-[linear-gradient(180deg,#f9f5ff_0%,#f5f0ff_100%)] p-6">
+                  <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                    <div><h3 className="text-lg font-semibold text-[#362b67]">A/B test setup</h3><p className="mt-1 text-sm text-[#665699]">Embedded inside step 2 so targeting and experiment setup stay together.</p></div>
+                    <label className="flex items-center gap-2 text-sm font-medium text-[#4333bf]"><input type="checkbox" checked={abTestEnabled} onChange={(e) => setAbTestEnabled(e.target.checked)} /> Enable A/B test</label>
+                  </div>
+                  <div className="mt-4 grid gap-4 md:grid-cols-2">
+                    <div><Label className="mb-2 inline-block">Audience Split</Label><Input value={abAudienceSplit} onChange={(e) => setAbAudienceSplit(e.target.value)} /></div>
+                    <div><Label className="mb-2 inline-block">Success Metric</Label><select className={adminSelectClass} value={abSuccessMetric} onChange={(e) => setAbSuccessMetric(e.target.value)}><option value="redemption_rate">Redemption rate</option><option value="points_awarded">Points awarded</option><option value="notifications_sent">Notifications sent</option></select></div>
+                    <div><Label className="mb-2 inline-block">Variant A</Label><Input value={variantAName} onChange={(e) => setVariantAName(e.target.value)} /></div>
+                    <div><Label className="mb-2 inline-block">Variant B</Label><Input value={variantBName} onChange={(e) => setVariantBName(e.target.value)} /></div>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {campaignWizardStep === 3 ? (
+              <div className="mt-6 rounded-[28px] border border-[#dbe8f6] bg-[linear-gradient(180deg,#ffffff_0%,#f7fbff_100%)] p-6">
+                <div className="grid gap-4 md:grid-cols-2">
+                  <div><Label className="mb-2 inline-block">Multiplier</Label><Input type="number" step="0.01" value={campaignForm.multiplier} onChange={(e) => setCampaignForm((prev) => ({ ...prev, multiplier: e.target.value }))} /></div>
+                  <div><Label className="mb-2 inline-block">Bonus Points</Label><Input type="number" value={campaignForm.bonusPoints} onChange={(e) => setCampaignForm((prev) => ({ ...prev, bonusPoints: e.target.value }))} /></div>
+                  <div><Label className="mb-2 inline-block">Minimum Purchase</Label><Input type="number" step="0.01" value={campaignForm.minimumPurchaseAmount} onChange={(e) => setCampaignForm((prev) => ({ ...prev, minimumPurchaseAmount: e.target.value }))} /></div>
+                  <div><Label className="mb-2 inline-block">Flash Quantity Limit</Label><Input type="number" value={campaignForm.flashSaleQuantityLimit} onChange={(e) => setCampaignForm((prev) => ({ ...prev, flashSaleQuantityLimit: e.target.value }))} /></div>
+                  <div><Label className="mb-2 inline-block">Countdown Label</Label><Input value={campaignForm.countdownLabel} onChange={(e) => setCampaignForm((prev) => ({ ...prev, countdownLabel: e.target.value }))} /></div>
+                  <div className="flex items-end rounded-[20px] border border-[#dbe8f6] bg-white px-4 py-3"><label className="flex items-center gap-2 text-sm text-gray-700"><input type="checkbox" checked={campaignForm.pushNotificationEnabled} onChange={(e) => setCampaignForm((prev) => ({ ...prev, pushNotificationEnabled: e.target.checked }))} /> Queue push notifications after save</label></div>
+                  <div><Label className="mb-2 inline-block">Start</Label><CalendarDateTimePicker value={campaignForm.startsAt} onChange={(value) => setCampaignForm((prev) => ({ ...prev, startsAt: value }))} placeholder="Select start date" /></div>
+                  <div><Label className="mb-2 inline-block">End</Label><CalendarDateTimePicker value={campaignForm.endsAt} onChange={(value) => setCampaignForm((prev) => ({ ...prev, endsAt: value }))} placeholder="Select end date" /></div>
+                </div>
+              </div>
+            ) : null}
+
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex gap-2">
+                <Button type="button" variant="outline" onClick={() => setCampaignWizardStep((prev) => (prev > 1 ? ((prev - 1) as CampaignWizardStep) : prev))}>Back</Button>
+                <Button type="button" variant="outline" onClick={() => setCampaignWizardStep((prev) => (prev < 3 ? ((prev + 1) as CampaignWizardStep) : prev))}>Next</Button>
+              </div>
+              <Button className={adminDarkButtonClass} onClick={handleSaveCampaign} disabled={savingCampaign}>{savingCampaign ? "Saving..." : "Save Campaign"}</Button>
             </div>
-            <div className="mt-4"><Label>Banner Message</Label><Textarea rows={3} value={campaignForm.bannerMessage} onChange={(e) => setCampaignForm((prev) => ({ ...prev, bannerMessage: e.target.value }))} /></div>
-            <label className="mt-4 flex items-center gap-2 text-sm text-gray-700"><input type="checkbox" checked={campaignForm.pushNotificationEnabled} onChange={(e) => setCampaignForm((prev) => ({ ...prev, pushNotificationEnabled: e.target.checked }))} /> Queue push notifications after save</label>
-            <div className="mt-5"><Button className={adminDarkButtonClass} onClick={handleSaveCampaign} disabled={savingCampaign}>{savingCampaign ? "Saving..." : "Save Campaign"}</Button></div>
           </Card>
 
           <Card className={adminPanelClass}>
-            <h2 className="text-xl font-semibold text-gray-900">Campaign Analytics</h2>
-            <div className="mt-5 grid gap-4 lg:grid-cols-2">
-              {campaigns.map((campaign) => {
-                const performance = campaignPerformanceById.get(campaign.id);
-                return (
-                  <div key={campaign.id} className={adminPanelSoftClass}>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div><p className="font-semibold text-gray-900">{campaign.campaignName}</p><p className="text-sm text-gray-500">{campaign.campaignCode}</p></div>
-                      <div className="flex gap-2"><Badge variant="outline">{campaign.campaignType}</Badge><Badge className={campaign.status === "active" ? "bg-[#e6f8fa] text-[#0f5f65]" : "bg-[#f3f4f6] text-gray-600"}>{campaign.status}</Badge></div>
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+              <div>
+                <h2 className="text-xl font-semibold text-gray-900">Campaign List</h2>
+                <p className="mt-1 text-sm text-gray-500">ROI and redemption rate now stay inline for quick review.</p>
+              </div>
+              <div className="flex flex-wrap gap-3 lg:justify-end">
+                <select className={`${adminSelectClass} min-w-[168px] lg:w-[220px]`} value={campaignStatusFilter} onChange={(e) => setCampaignStatusFilter(e.target.value as typeof campaignStatusFilter)}>
+                  <option value="all">All statuses</option>
+                  <option value="active">Active</option>
+                  <option value="draft">Draft</option>
+                  <option value="paused">Paused</option>
+                  <option value="completed">Completed</option>
+                </select>
+                <select className={`${adminSelectClass} min-w-[168px] lg:w-[220px]`} value={selectedCampaignId} onChange={(e) => setSelectedCampaignId(e.target.value)}>
+                  {campaigns.map((campaign) => <option key={campaign.id} value={String(campaign.id)}>{campaign.campaignName}</option>)}
+                </select>
+              </div>
+            </div>
+            <div className="mt-5 overflow-x-auto rounded-[24px] border border-[#dbe8f6] bg-white">
+              <table className="w-full min-w-[920px]">
+                <thead>
+                  <tr className="border-b border-[#dbe8f6] text-left text-sm text-[#607087]">
+                    <th className="px-3 py-3 font-semibold">Campaign</th>
+                    <th className="px-3 py-3 font-semibold">Status</th>
+                    <th className="px-3 py-3 font-semibold">Tracked</th>
+                    <th className="px-3 py-3 font-semibold">Redemptions</th>
+                    <th className="px-3 py-3 font-semibold">Redemption Rate</th>
+                    <th className="px-3 py-3 font-semibold">ROI</th>
+                    <th className="px-3 py-3 font-semibold">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleCampaignListRows.map(({ campaign, performance, roi, redemptionRate }) => (
+                    <tr key={campaign.id} className="border-b border-[#edf2fb] transition hover:bg-[#f8fbff]">
+                      <td className="px-3 py-4"><button type="button" className="text-left" onClick={() => setSelectedCampaignId(String(campaign.id))}><p className="font-semibold text-[#10213a]">{campaign.campaignName}</p><p className="text-xs text-[#7a8aa2]">{campaign.campaignCode} • {campaign.campaignType}</p></button></td>
+                      <td className="px-3 py-4"><Badge className={campaign.status === "active" ? "bg-[#e6f8fa] text-[#0f5f65]" : "bg-[#f3f4f6] text-gray-600"}>{campaign.status}</Badge></td>
+                      <td className="px-3 py-4 text-sm font-semibold text-[#10213a]">{performance?.pointsAwarded ?? 0}</td>
+                      <td className="px-3 py-4 text-sm font-semibold text-[#10213a]">{performance?.redemptionCount ?? 0}</td>
+                      <td className="px-3 py-4 text-sm font-semibold text-[#5d3fd3]">{redemptionRate.toFixed(1)}%</td>
+                      <td className="px-3 py-4 text-sm font-semibold text-[#0b7f88]">{roi.toFixed(1)}%</td>
+                      <td className="px-3 py-4">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedCampaignId(String(campaign.id));
+                            setCampaignPerformanceTab("overview");
+                          }}
+                          className="rounded-[12px] border border-[#dbe8f6] bg-white px-4 py-2 text-sm font-medium text-[#10213a] transition hover:border-[#0f8b92] hover:bg-[#0f8b92] hover:text-white"
+                        >
+                          View Performance
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="mt-6 rounded-[28px] border border-[#dbe8f6] bg-[linear-gradient(180deg,#ffffff_0%,#f7fbff_100%)] p-6">
+              <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+                <div><h3 className="text-lg font-semibold text-gray-900">Performance View</h3><p className="mt-1 text-sm text-gray-500">Tabbed performance layout for the selected campaign. The campaign and time filter stay preserved while switching tabs.</p></div>
+                <div className="rounded-full border border-[#dbe8f6] bg-white px-4 py-2 text-sm text-[#4b607b]">{selectedCampaign ? `${selectedCampaign.campaignName} • ${performanceWindow}` : "Select a campaign"}</div>
+              </div>
+              <div className="mt-5 flex flex-wrap gap-2">
+                {(["overview", "audience", "engagement", "financials"] as CampaignPerformanceTab[]).map((tab) => (
+                  <button key={tab} type="button" onClick={() => setCampaignPerformanceTab(tab)} className={`rounded-full px-4 py-2 text-sm font-medium transition ${campaignPerformanceTab === tab ? "bg-[#172845] text-white" : "border border-[#d6e0f7] bg-white text-[#35506e]"}`}>{tab[0].toUpperCase() + tab.slice(1)}</button>
+                ))}
+              </div>
+              <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+                {campaignPerformanceTab === "overview" ? (
+                  <>
+                    <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(0)}`}>
+                      <p className="text-sm text-gray-500">Tracked Activity</p>
+                      <p className="mt-2 text-3xl font-bold text-gray-900">{selectedCampaignPerformance?.trackedTransactions ?? 0}</p>
                     </div>
-                    <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
-                      <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(0)} p-3`}><p className="text-gray-500">Points Awarded</p><p className="mt-1 text-lg font-semibold text-gray-900">{performance?.pointsAwarded ?? 0}</p></div>
-                      <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(1)} p-3`}><p className="text-gray-500">Tracked Events</p><p className="mt-1 text-lg font-semibold text-gray-900">{performance?.trackedTransactions ?? 0}</p></div>
-                      <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(3)} p-3`}><p className="text-gray-500">Redemptions</p><p className="mt-1 text-lg font-semibold text-gray-900">{performance?.redemptionCount ?? 0}</p></div>
-                      <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(2)} p-3`}><p className="text-gray-500">Notifications</p><p className="mt-1 text-lg font-semibold text-gray-900">{performance?.notificationsSent ?? 0}</p></div>
+                    <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(1)}`}>
+                      <p className="text-sm text-gray-500">Notifications</p>
+                      <p className="mt-2 text-3xl font-bold text-gray-900">{selectedCampaignPerformance?.notificationsSent ?? 0}</p>
                     </div>
-                    <div className="mt-4"><Button variant="outline" size="sm" onClick={() => queueCampaignNotifications(campaign.id).then(async (count) => { toast.success(`Queued ${count} notifications.`); await reload(); }).catch((queueError) => toast.error(queueError instanceof Error ? queueError.message : "Unable to queue notifications."))}>Queue Notifications</Button></div>
-                  </div>
-                );
-              })}
+                    <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(2)}`}>
+                      <p className="text-sm text-gray-500">Redemptions</p>
+                      <p className="mt-2 text-3xl font-bold text-gray-900">{selectedCampaignPerformance?.redemptionCount ?? 0}</p>
+                    </div>
+                    <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(3)}`}>
+                      <p className="text-sm text-gray-500">Campaign Snapshot</p>
+                      <p className="mt-2 text-lg font-bold text-gray-900">{selectedCampaign?.campaignType?.replace("_", " ") || "Campaign"}</p>
+                      <p className="mt-2 text-sm text-gray-500">
+                        {selectedCampaign?.status ? `${selectedCampaign.status} campaign` : "Status not set"}
+                      </p>
+                    </div>
+                  </>
+                ) : null}
+                {campaignPerformanceTab === "audience" ? (<><div className={`${adminMetricPanelClass} ${adminMetricVariantClass(0)}`}><p className="text-sm text-gray-500">Eligible Tiers</p><p className="mt-2 text-lg font-bold text-gray-900">{selectedCampaign?.eligibleTiers?.join(", ") || "All tiers"}</p></div><div className={`${adminMetricPanelClass} ${adminMetricVariantClass(1)}`}><p className="text-sm text-gray-500">Product Scope</p><p className="mt-2 text-lg font-bold text-gray-900">{selectedCampaign?.productScope?.join(", ") || "All products"}</p></div><div className={`${adminMetricPanelClass} ${adminMetricVariantClass(2)}`}><p className="text-sm text-gray-500">A/B Enabled</p><p className="mt-2 text-lg font-bold text-gray-900">{abTestEnabled ? "Yes" : "No"}</p></div><div className={`${adminMetricPanelClass} ${adminMetricVariantClass(3)}`}><p className="text-sm text-gray-500">Audience Split</p><p className="mt-2 text-lg font-bold text-gray-900">{abAudienceSplit}</p></div></>) : null}
+                {campaignPerformanceTab === "engagement" ? (<><div className={`${adminMetricPanelClass} ${adminMetricVariantClass(0)}`}><p className="text-sm text-gray-500">Notifications Sent</p><p className="mt-2 text-3xl font-bold text-gray-900">{selectedCampaignPerformance?.notificationsSent ?? 0}</p></div><div className={`${adminMetricPanelClass} ${adminMetricVariantClass(1)}`}><p className="text-sm text-gray-500">Primary Variant</p><p className="mt-2 text-lg font-bold text-gray-900">{variantAName}</p></div><div className={`${adminMetricPanelClass} ${adminMetricVariantClass(2)}`}><p className="text-sm text-gray-500">Comparison Variant</p><p className="mt-2 text-lg font-bold text-gray-900">{variantBName}</p></div><div className={`${adminMetricPanelClass} ${adminMetricVariantClass(3)}`}><p className="text-sm text-gray-500">Success Metric</p><p className="mt-2 text-lg font-bold text-gray-900">{abSuccessMetric.replace("_", " ")}</p></div></>) : null}
+                {campaignPerformanceTab === "financials" ? (
+                  <>
+                    <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(0)}`}>
+                      <p className="text-sm text-gray-500">Minimum Purchase</p>
+                      <p className="mt-2 text-3xl font-bold text-gray-900">
+                        PHP {Number(selectedCampaign?.minimumPurchaseAmount ?? 0).toFixed(2)}
+                      </p>
+                    </div>
+                    <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(1)}`}>
+                      <p className="text-sm text-gray-500">Points Cost</p>
+                      <p className="mt-2 text-3xl font-bold text-gray-900">
+                        {selectedCampaign?.bonusPoints ?? selectedCampaignPerformance?.pointsAwarded ?? 0}
+                      </p>
+                    </div>
+                    <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(2)}`}>
+                      <p className="text-sm text-gray-500">Estimated ROI</p>
+                      <p className="mt-2 text-3xl font-bold text-gray-900">
+                        {campaignListRows.find((row) => row.campaign.id === selectedCampaign?.id)?.roi.toFixed(1) ?? "0.0"}%
+                      </p>
+                    </div>
+                  </>
+                ) : null}
+              </div>
             </div>
           </Card>
         </TabsContent>
