@@ -2,6 +2,7 @@ node_modules/
 .next/
 dist/
 .vite/
+.npm-cache/
 *.log
 .env
 .env.*
@@ -12,5 +13,7 @@ dist/
 !JIAN_REYES_SPRINT4_RECREATE_PROMPT.md
 supabase/
 *.sql
+!SQL_CODES/*.sql
+!SQL_CODES/**/*.sql
 tsconfig.tsbuildinfo
 /git
