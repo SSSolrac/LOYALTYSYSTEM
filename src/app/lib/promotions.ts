@@ -1,4 +1,10 @@
-import { supabase } from "../../utils/supabase/client";
+import {
+  listCampaigns as serviceListCampaigns,
+  listActiveCampaigns as serviceListActiveCampaigns,
+  saveCampaign as serviceSaveCampaign,
+  loadCampaignPerformance as serviceLoadPerformance,
+  queueCampaignNotifications as serviceQueueNotifications,
+} from "./campaign-service-client";
 
 type AnyRecord = Record<string, any>;
 
@@ -171,114 +177,46 @@ function normalizePartner(row: AnyRecord): RewardPartner {
   };
 }
 
-async function lookupMemberId(memberIdentifier?: string, fallbackEmail?: string) {
-  if (memberIdentifier) {
-    const byNumber = await supabase
-      .from("loyalty_members")
-      .select("id")
-      .eq("member_number", memberIdentifier)
-      .limit(1)
-      .maybeSingle();
-
-    if (byNumber.error) throw byNumber.error;
-    if (byNumber.data?.id !== undefined) return Number(byNumber.data.id);
-  }
-
-  if (fallbackEmail) {
-    const byEmail = await supabase
-      .from("loyalty_members")
-      .select("id")
-      .ilike("email", fallbackEmail)
-      .limit(1)
-      .maybeSingle();
-
-    if (byEmail.error) throw byEmail.error;
-    if (byEmail.data?.id !== undefined) return Number(byEmail.data.id);
-  }
-
+async function lookupMemberId(_memberIdentifier?: string, _fallbackEmail?: string) {
+  // Member lookup no longer used for campaign logic in the monolith.
   return null;
 }
 
 export async function loadPromotionCampaigns(): Promise<PromotionCampaign[]> {
-  const { data, error } = await supabase
-    .from("promotion_campaigns")
-    .select("*, rewards_catalog(id,reward_id,name,points_cost,image_url)")
-    .order("starts_at", { ascending: false });
-
-  if (error) throw error;
-  return (data || []).map((row) => normalizeCampaign(row as AnyRecord));
+  const response = await serviceListCampaigns();
+  if (!response.ok) throw new Error("Campaign service list failed");
+  return (response.campaigns || []).map((row) => normalizeCampaign(row as AnyRecord));
 }
 
 export async function loadActivePromotionCampaigns(memberTier?: string): Promise<PromotionCampaign[]> {
-  const all = await loadPromotionCampaigns();
-  const now = Date.now();
-
-  return all.filter((campaign) => {
-    const startsAt = new Date(campaign.startsAt).getTime();
-    const endsAt = new Date(campaign.endsAt).getTime();
-    const isWindowOpen = startsAt <= now && endsAt >= now;
-    const tierAllowed =
-      !memberTier ||
-      campaign.eligibleTiers.length === 0 ||
-      campaign.eligibleTiers.some((entry) => entry.toLowerCase() === memberTier.toLowerCase());
-
-    return isWindowOpen && tierAllowed && campaign.status !== "archived";
-  });
+  const response = await serviceListActiveCampaigns();
+  if (!response.ok) throw new Error("Campaign service active list failed");
+  const campaigns = (response.campaigns || []).map((row) => normalizeCampaign(row as AnyRecord));
+  if (!memberTier) return campaigns;
+  return campaigns.filter(
+    (c) =>
+      c.eligibleTiers.length === 0 ||
+      c.eligibleTiers.some((entry) => entry.toLowerCase() === memberTier.toLowerCase())
+  );
 }
 
 export async function savePromotionCampaign(input: PromotionCampaignInput) {
-  const payload = {
-    campaign_code: input.campaignCode.trim(),
-    campaign_name: input.campaignName.trim(),
-    description: input.description?.trim() || null,
-    campaign_type: input.campaignType,
-    status: input.status ?? "scheduled",
-    multiplier: Math.max(1, Number(input.multiplier ?? 1)),
-    minimum_purchase_amount: Math.max(0, Number(input.minimumPurchaseAmount ?? 0)),
-    bonus_points: Math.max(0, Math.floor(Number(input.bonusPoints ?? 0))),
-    product_scope: (input.productScope || []).map((entry) => entry.trim()).filter(Boolean),
-    eligible_tiers: (input.eligibleTiers || []).map((entry) => entry.trim()).filter(Boolean),
-    reward_id:
-      input.rewardId === undefined || input.rewardId === null || input.rewardId === ""
-        ? null
-        : Number(input.rewardId),
-    flash_sale_quantity_limit:
-      input.flashSaleQuantityLimit === undefined || input.flashSaleQuantityLimit === null
-        ? null
-        : Math.max(1, Math.floor(Number(input.flashSaleQuantityLimit))),
-    starts_at: input.startsAt,
-    ends_at: input.endsAt,
-    countdown_label: input.countdownLabel?.trim() || null,
-    banner_title: input.bannerTitle?.trim() || null,
-    banner_message: input.bannerMessage?.trim() || null,
-    banner_color: input.bannerColor?.trim() || "#1A2B47",
-    push_notification_enabled: Boolean(input.pushNotificationEnabled),
-  };
-
-  const query = input.id
-    ? supabase.from("promotion_campaigns").update(payload).eq("id", input.id).select("*").single()
-    : supabase.from("promotion_campaigns").insert(payload).select("*").single();
-
-  const { data, error } = await query;
-  if (error) throw error;
-
-  return normalizeCampaign(data as AnyRecord);
+  const response = await serviceSaveCampaign(input);
+  if (!response.ok) throw new Error("Campaign service save failed");
+  return normalizeCampaign(response.campaign as AnyRecord);
 }
 
 export async function queueCampaignNotifications(campaignId: string) {
-  const { data, error } = await supabase.rpc("loyalty_queue_campaign_notifications", {
-    p_campaign_id: campaignId,
-  });
-
-  if (error) throw error;
-  return Number(data || 0);
+  const response = await serviceQueueNotifications(campaignId);
+  if (!response.ok) throw new Error("Campaign service notify failed");
+  return response.notificationsQueued;
 }
 
 export async function loadCampaignPerformance(): Promise<CampaignPerformance[]> {
-  const { data, error } = await supabase.rpc("loyalty_campaign_performance");
-  if (error) throw error;
+  const response = await serviceLoadPerformance();
+  if (!response.ok) throw new Error("Campaign service performance failed");
 
-  return ((data || []) as AnyRecord[]).map((row) => ({
+  return ((response.performance || []) as AnyRecord[]).map((row) => ({
     campaignId: String(row.campaign_id ?? ""),
     campaignCode: String(row.campaign_code ?? ""),
     campaignName: String(row.campaign_name ?? ""),

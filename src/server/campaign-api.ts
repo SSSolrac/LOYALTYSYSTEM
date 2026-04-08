@@ -1,12 +1,12 @@
 import { z } from "zod";
 import type { PromotionCampaign, PromotionCampaignInput } from "../app/lib/promotions";
 import {
-  loadActivePromotionCampaigns,
+  listCampaigns,
+  listActiveCampaigns,
+  saveCampaign,
   loadCampaignPerformance,
-  loadPromotionCampaigns,
   queueCampaignNotifications,
-  savePromotionCampaign,
-} from "../app/lib/promotions";
+} from "../app/lib/campaign-service-client";
 import { HttpError } from "./http-error";
 import { createApiHandler } from "./route-utils";
 
@@ -100,10 +100,11 @@ export const campaignsHandler = createApiHandler({
     campaignName: body.campaignName,
     campaignType: body.campaignType,
   }),
-  handler: async ({ body }) => ({
-    ok: true as const,
-    campaign: await savePromotionCampaign(body),
-  }),
+  handler: async ({ body }) => {
+    const response = await saveCampaign(body);
+    if (!response.ok) throw new HttpError(502, "Campaign service save failed");
+    return { ok: true as const, campaign: response.campaign };
+  },
 });
 
 export const publishCampaignHandler = createApiHandler({
@@ -115,16 +116,20 @@ export const publishCampaignHandler = createApiHandler({
     const campaignId = String(req.query.id || "").trim();
     if (!campaignId) throw new HttpError(400, "Campaign ID is required.");
 
-    const campaigns = await loadPromotionCampaigns();
-    const existing = campaigns.find((campaign) => campaign.id === campaignId);
+    const campaignsRes = await listCampaigns();
+    if (!campaignsRes.ok) throw new HttpError(502, "Campaign service list failed");
+    const existing = (campaignsRes.campaigns || []).find((campaign: any) => campaign.id === campaignId);
     if (!existing) throw new HttpError(404, "Campaign not found.");
 
-    const campaign = await savePromotionCampaign(toCampaignInput(existing, { status: "active" }));
-    const notificationsQueued = body.queueNotifications ? await queueCampaignNotifications(campaign.id).catch(() => 0) : 0;
+    const response = await saveCampaign(toCampaignInput(existing as PromotionCampaign, { status: "active" }));
+    if (!response.ok) throw new HttpError(502, "Campaign service publish failed");
+    const notificationsQueued = body.queueNotifications
+      ? await queueCampaignNotifications(campaignId).then((r) => (r.ok ? r.notificationsQueued : 0)).catch(() => 0)
+      : 0;
 
     return {
       ok: true as const,
-      campaign,
+      campaign: response.campaign,
       notificationsQueued,
     };
   },
@@ -136,14 +141,20 @@ export const activeCampaignsHandler = createApiHandler({
   rateLimit: { limit: 60, windowMs: 60_000 },
   handler: async ({ req }) => {
     const tier = typeof req.query.tier === "string" ? req.query.tier.trim() : undefined;
-    const [campaigns, performanceRows] = await Promise.all([
-      loadActivePromotionCampaigns(tier),
-      loadCampaignPerformance().catch(() => []),
-    ]);
-
+    const [activeRes, performanceRes] = await Promise.all([listActiveCampaigns(), loadCampaignPerformance()]);
+    if (!activeRes.ok) throw new HttpError(502, "Campaign service active failed");
+    if (!performanceRes.ok) throw new HttpError(502, "Campaign service performance failed");
     const performanceById = new Map(
-      performanceRows.map((row) => [row.campaignId, row] as const),
+      (performanceRes.performance || []).map((row: any) => [row.campaign_id ?? row.campaignId, row] as const),
     );
+    const campaigns = (activeRes.campaigns || []).filter((campaign: any) => {
+      if (!tier) return true;
+      return (
+        !campaign.eligible_tiers ||
+        campaign.eligible_tiers.length === 0 ||
+        campaign.eligible_tiers.some((entry: string) => entry.toLowerCase() === tier.toLowerCase())
+      );
+    });
 
     return {
       ok: true as const,

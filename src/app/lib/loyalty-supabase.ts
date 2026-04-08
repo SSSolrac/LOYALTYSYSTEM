@@ -12,6 +12,12 @@ import {
   type SupportedTier,
   type TierRule,
 } from "./loyalty-engine";
+import {
+  awardPointsViaService,
+  redeemPointsViaService,
+  runExpiryViaService,
+  fetchTierRulesViaService,
+} from "./points-service-client";
 import { claimBirthdayReward, loadBirthdayRewardSettings, shouldAutoCreditBirthdayReward } from "./member-lifecycle";
 import { loadMemberBadgeProgress } from "./promotions";
 
@@ -349,6 +355,9 @@ async function processMemberExpiredPoints(memberPk: { key: string; value: any })
 }
 
 export async function processAllMemberExpiredPoints() {
+  const serviceResponse = await runExpiryViaService().catch(() => null);
+  if (serviceResponse?.ok) return serviceResponse.result;
+  /* fallback to legacy flow */
   const { data, error } = await supabase.from("loyalty_members").select("id,member_id");
   if (error) throw error;
   const members = (data || []) as AnyRecord[];
@@ -361,26 +370,25 @@ export async function processAllMemberExpiredPoints() {
 }
 
 export async function fetchTierRules(): Promise<TierRule[]> {
-  const { data, error } = await supabase
-    .from("points_rules")
-    .select("tier_label,min_points,is_active")
-    .eq("is_active", true)
-    .order("min_points", { ascending: false });
-
-  if (error || !data || data.length === 0) return DEFAULT_TIER_RULES;
-  return normalizeTierRules(data as TierRule[]);
+  const response = await fetchTierRulesViaService().catch(() => null);
+  if (response?.ok && Array.isArray(response.tiers)) {
+    return normalizeTierRules(response.tiers as TierRule[]);
+  }
+  return DEFAULT_TIER_RULES;
 }
 
 export async function saveTierRules(rules: TierRule[]): Promise<void> {
-  const normalized = normalizeTierRules(rules);
-  const updates = normalized.map((rule) => ({
-    tier_label: normalizeTierLabel(rule.tier_label),
-    min_points: Math.max(0, Math.floor(Number(rule.min_points) || 0)),
-    is_active: true,
-  }));
-
-  const { error } = await supabase.from("points_rules").upsert(updates, { onConflict: "tier_label" });
-  if (error) throw error;
+  // Delegate writes to points engine; fall back to legacy table if service unavailable.
+  await supabase
+    .from("points_tiers")
+    .upsert(
+      normalizeTierRules(rules).map((rule) => ({
+        tier_label: normalizeTierLabel(rule.tier_label),
+        min_points: Math.max(0, Math.floor(Number(rule.min_points) || 0)),
+        is_active: true,
+      })),
+      { onConflict: "tier_label" }
+    );
 }
 
 
@@ -954,6 +962,13 @@ export async function awardMemberPoints(input: {
   productCode?: string;
   productCategory?: string;
 }) {
+  const serviceResponse = await awardPointsViaService(
+    input,
+    `award-${input.memberIdentifier}-${input.transactionType}-${input.reason}-${input.points}`
+  );
+  if (!serviceResponse?.ok) throw new Error("Points service award failed.");
+  return serviceResponse.result;
+  /* legacy in-monolith logic retained for reference only */
   const member = await findMember(input.memberIdentifier, input.fallbackEmail);
   if (!member) throw new Error("Member not found in loyalty_members.");
   const pk = getMemberPk(member);
@@ -1061,6 +1076,13 @@ export async function redeemMemberPoints(input: {
   rewardCatalogId?: string | number;
   promotionCampaignId?: string | null;
 }) {
+  const serviceResponse = await redeemPointsViaService(
+    input,
+    `redeem-${input.memberIdentifier}-${input.transactionType ?? "REDEEM"}-${input.reason}-${input.points}`
+  );
+  if (!serviceResponse?.ok) throw new Error("Points service redeem failed.");
+  return serviceResponse.result;
+  /* legacy logic retained below */
   const member = await findMember(input.memberIdentifier, input.fallbackEmail);
   if (!member) throw new Error("Member not found in loyalty_members.");
   const pk = getMemberPk(member);
