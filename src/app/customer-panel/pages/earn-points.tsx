@@ -10,7 +10,8 @@ import { toast } from "sonner";
 import { useOutletContext } from "react-router-dom";
 import type { AppOutletContext } from "../../types/app-context";
 import { normalizeTierLabel } from "../../lib/loyalty-engine";
-import { awardMemberPoints, calculateDynamicPurchasePoints, loadEarnTasks } from "../../lib/loyalty-supabase";
+import { calculateDynamicPurchasePoints, loadEarnTasks } from "../../lib/loyalty-supabase";
+import { awardPointsViaApi } from "../../lib/api";
 import type { EarnOpportunity } from "../../types/loyalty";
 import {
   brandNavySolidClass,
@@ -48,7 +49,7 @@ export default function EarnPoints() {
   const completeTask = async (taskId: string, title: string, points: number) => {
     try {
       setSaving(true);
-      await awardMemberPoints({
+      await awardPointsViaApi({
         memberIdentifier: user.memberId,
         fallbackEmail: user.email,
         points,
@@ -81,7 +82,7 @@ export default function EarnPoints() {
 
     try {
       setSaving(true);
-      const result = await awardMemberPoints({
+      const response = await awardPointsViaApi({
         memberIdentifier: user.memberId,
         fallbackEmail: user.email,
         points: basePointsEarned,
@@ -92,10 +93,10 @@ export default function EarnPoints() {
       });
 
       await refreshUser();
-      toast.success(`Purchase recorded! +${result.pointsAdded} points`, {
+      toast.success(`Purchase recorded! +${response.result.pointsAdded} points`, {
         description:
-          result.bonusPointsAdded > 0
-            ? `${result.bonusPointsAdded} bonus points applied from active campaigns.`
+          response.result.bonusPointsAdded > 0
+            ? `${response.result.bonusPointsAdded} bonus points applied from active campaigns.`
             : `Earned from $${amount.toFixed(2)} ${purchaseCategory} purchase.`,
       });
       setReceiptOpen(false);

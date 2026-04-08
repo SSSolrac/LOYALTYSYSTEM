@@ -14,9 +14,10 @@ import { toast } from "sonner";
 import { useOutletContext } from "react-router-dom";
 import type { AppOutletContext } from "../../types/app-context";
 import { cn } from "../../../components/ui/utils";
-import { loadRewardsCatalog, redeemMemberPoints } from "../../lib/loyalty-supabase";
+import { loadRewardsCatalog } from "../../lib/loyalty-supabase";
 import { ensureMemberNotification } from "../../lib/notifications";
 import { loadActivePromotionCampaigns, type PromotionCampaign } from "../../lib/promotions";
+import { loadActiveCampaignsViaApi, recordPartnerTransactionViaApi, redeemPointsViaApi } from "../../lib/api";
 import {
   brandNavyBadgeClass,
   brandNavySolidClass,
@@ -117,13 +118,33 @@ export default function Rewards() {
   }, [activeTab]);
 
   useEffect(() => {
-    Promise.all([
-      loadRewardsCatalog().catch(() => []),
-      loadActivePromotionCampaigns(user.tier).catch(() => []),
-    ]).then(([rewards, campaigns]) => {
+    let active = true;
+
+    const loadData = async () => {
+      const [rewards, campaignsResponse] = await Promise.all([
+        loadRewardsCatalog().catch(() => []),
+        loadActiveCampaignsViaApi(user.tier).catch(async () => ({
+          ok: true as const,
+          campaigns: await loadActivePromotionCampaigns(user.tier).catch(() => []),
+        })),
+      ]);
+
+      if (!active) return;
       setCatalog(rewards);
-      setActiveCampaigns(campaigns);
-    });
+      setActiveCampaigns(campaignsResponse.campaigns);
+    };
+
+    void loadData();
+    const interval = window.setInterval(() => {
+      void loadActiveCampaignsViaApi(user.tier)
+        .then((response) => setActiveCampaigns(response.campaigns))
+        .catch(() => undefined);
+    }, 30_000);
+
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
   }, [user.tier]);
 
   useEffect(() => {
@@ -207,7 +228,7 @@ export default function Rewards() {
     type: "redeemed" | "gifted" = "redeemed",
     reward?: Reward | null
   ) => {
-    await redeemMemberPoints({
+    await redeemPointsViaApi({
       memberIdentifier: user.memberId,
       fallbackEmail: user.email,
       points,
@@ -216,6 +237,26 @@ export default function Rewards() {
       rewardCatalogId: reward?.rewardCatalogId,
       promotionCampaignId: reward?.activeFlashSaleId || null,
     });
+
+    if (type !== "gifted" && reward?.partnerId && reward.partnerCode && reward.partnerName) {
+      await recordPartnerTransactionViaApi({
+        partnerId: String(reward.partnerId),
+        partnerCode: reward.partnerCode,
+        partnerName: reward.partnerName,
+        memberId: user.memberId,
+        memberEmail: user.email,
+        orderId: `reward-${reward.id}-${Date.now()}`,
+        points,
+        grossAmount:
+          Number(reward.cashValue ?? 0) > 0
+            ? Number(reward.cashValue ?? 0)
+            : Number(reward.partnerConversionRate ?? 0) > 0
+              ? Number((points / Number(reward.partnerConversionRate)).toFixed(2))
+              : 0,
+        note: description,
+      }).catch(() => undefined);
+    }
+
     await refreshUser();
   };
 

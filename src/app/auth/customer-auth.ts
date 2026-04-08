@@ -4,6 +4,7 @@ import { setStoredCustomerSession } from "./auth";
 const DEMO_ACCOUNTS_KEY = "loyaltyhub-demo-accounts-v1";
 const DEMO_AUTH_ENABLED = process.env.NEXT_PUBLIC_ENABLE_DEMO_AUTH === "true" || process.env.NODE_ENV !== "production";
 const FORCE_CUSTOMER_DEMO_AUTH = process.env.NEXT_PUBLIC_FORCE_CUSTOMER_DEMO_AUTH === "true";
+const DEMO_PROFILE_BOOTSTRAP_ENABLED = process.env.NODE_ENV !== "production";
 const MIN_PASSWORD_LENGTH = 8;
 const DEMO_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const PENDING_EMAIL_ALIASES_KEY = "centralperk-pending-email-aliases-v1";
@@ -413,6 +414,65 @@ async function createOrRepairMemberProfile(input: {
   return { memberRecord: repairedMember, recoveredFromExistingAuthSignup: true };
 }
 
+async function findMemberProfileByEmail(normalizedEmail: string): Promise<Record<string, any> | null> {
+  const { data, error } = await supabase
+    .from("loyalty_members")
+    .select(MEMBER_SELECT_COLUMNS)
+    .ilike("email", normalizedEmail)
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    throw new AuthFlowError("AUTH_PROVIDER_ERROR", "Unable to load customer profile.", error);
+  }
+
+  return data as Record<string, any> | null;
+}
+
+async function bootstrapDemoAccountFromMemberProfile(input: {
+  email: string;
+  password: string;
+  memberRecord: Record<string, any>;
+}): Promise<LoginCustomerResult> {
+  const memberId = String(
+    input.memberRecord.member_number ??
+      input.memberRecord.member_id ??
+      input.memberRecord.id ??
+      "",
+  ).trim();
+  if (!memberId) {
+    throw new AuthFlowError("AUTH_PROVIDER_ERROR", "Customer profile is missing a member identifier.");
+  }
+
+  const normalizedPhone =
+    normalizePhilippinePhoneNumber(String(input.memberRecord.phone ?? "")) ||
+    normalizePhoneNumber(String(input.memberRecord.phone ?? "")) ||
+    "demo-phone";
+  const fullName =
+    `${String(input.memberRecord.first_name ?? "").trim()} ${String(input.memberRecord.last_name ?? "").trim()}`.trim() ||
+    "Member";
+
+  const demoAccounts = loadDemoAccounts().filter((entry) => entry.email !== input.email);
+  demoAccounts.push({
+    email: input.email,
+    passwordHash: await hashSecret(input.password),
+    memberId,
+    fullName,
+    phone: normalizedPhone,
+    createdAt: new Date().toISOString(),
+  });
+  saveDemoAccounts(demoAccounts);
+
+  persistDemoSession({
+    memberId,
+    email: input.email,
+    phone: normalizedPhone,
+    fullName,
+  });
+
+  return { authMode: "demo", accessToken: "demo-customer-session", userId: memberId };
+}
+
 export async function registerCustomer(input: RegisterCustomerInput): Promise<RegisterCustomerResult> {
   const normalizedEmail = normalizeEmail(input.email);
   const normalizedPhone = normalizePhilippinePhoneNumber(input.phone);
@@ -547,22 +607,36 @@ export async function loginCustomer(input: { email: string; password: string; ro
   if (input.role === "customer" && shouldUseCustomerDemoAuth(normalizedEmail)) {
     console.info("DEMO LOGIN PATH USED");
     const demoAccount = loadDemoAccounts().find((entry) => entry.email === normalizedEmail);
-    if (!demoAccount) {
-      throw new AuthFlowError("INVALID_CREDENTIALS", "Invalid email or password.");
+    if (demoAccount) {
+      const incomingHash = await hashSecret(input.password);
+      if (incomingHash !== demoAccount.passwordHash) {
+        throw new AuthFlowError("INVALID_CREDENTIALS", "Invalid email or password.");
+      }
+
+      persistDemoSession({
+        memberId: demoAccount.memberId,
+        email: demoAccount.email,
+        phone: demoAccount.phone,
+        fullName: demoAccount.fullName,
+      });
+      return { authMode: "demo", accessToken: "demo-customer-session", userId: demoAccount.memberId };
     }
 
-    const incomingHash = await hashSecret(input.password);
-    if (incomingHash !== demoAccount.passwordHash) {
-      throw new AuthFlowError("INVALID_CREDENTIALS", "Invalid email or password.");
+    if (DEMO_PROFILE_BOOTSTRAP_ENABLED) {
+      const memberProfile = await findMemberProfileByEmail(normalizedEmail);
+      if (memberProfile) {
+        console.info("BOOTSTRAPPED DEMO LOGIN FROM MEMBER PROFILE");
+        return bootstrapDemoAccountFromMemberProfile({
+          email: normalizedEmail,
+          password: input.password,
+          memberRecord: memberProfile,
+        });
+      }
     }
 
-    persistDemoSession({
-      memberId: demoAccount.memberId,
-      email: demoAccount.email,
-      phone: demoAccount.phone,
-      fullName: demoAccount.fullName,
-    });
-    return { authMode: "demo", accessToken: "demo-customer-session", userId: demoAccount.memberId };
+    if (FORCE_CUSTOMER_DEMO_AUTH) {
+      throw new AuthFlowError("INVALID_CREDENTIALS", "Invalid email or password.");
+    }
   }
 
   console.info("SUPABASE LOGIN PATH USED");

@@ -23,8 +23,9 @@ import {
   adminPanelSoftClass,
   adminSelectClass,
 } from "../lib/page-theme";
-import { queueMemberNotification, queueSmsNotification } from "../../lib/notifications";
+import { queueMemberNotification } from "../../lib/notifications";
 import { createReengagementAction } from "../../lib/loyalty-supabase";
+import { loadCommunicationAnalyticsViaApi, scheduleEmailViaApi, triggerSmsViaApi } from "../../lib/api";
 import {
   createNotificationCampaignRecord,
   createSurveyDefinitionRecord,
@@ -106,6 +107,11 @@ export default function AdminEngagementPage() {
   const [dbChallengeLeaderboard, setDbChallengeLeaderboard] = useState<ChallengeLeaderboardEntry[]>([]);
   const [dbNotificationTemplates, setDbNotificationTemplates] = useState(notificationTemplates);
   const [dbShareEvents, setDbShareEvents] = useState<ShareEvent[]>([]);
+  const [communicationAnalytics, setCommunicationAnalytics] = useState({
+    total: 0,
+    byChannel: {} as Record<string, number>,
+    byStatus: {} as Record<string, number>,
+  });
 
   useEffect(() => {
     saveEngagementState(state);
@@ -126,6 +132,27 @@ export default function AdminEngagementPage() {
       alive = false;
     };
   }, []);
+
+  useEffect(() => {
+    let alive = true;
+    loadCommunicationAnalyticsViaApi()
+      .then((response) => {
+        if (alive) setCommunicationAnalytics(response.analytics);
+      })
+      .catch(() => {
+        if (alive) {
+          setCommunicationAnalytics({
+            total: 0,
+            byChannel: {},
+            byStatus: {},
+          });
+        }
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [state.notificationCampaigns.length]);
 
   useEffect(() => {
     let alive = true;
@@ -362,14 +389,30 @@ export default function AdminEngagementPage() {
         notificationCampaigns: [campaignForState, ...prev.notificationCampaigns],
       }));
 
-      try {
-        await queueSmsNotification({
-          subject: `${campaignName} (${campaignSegment})`,
+      const subject = `${campaignName} (${campaignSegment})`;
+      const [emailResult, smsResult] = await Promise.allSettled([
+        scheduleEmailViaApi({
+          subject,
           message: variantA,
-        });
-        toast.success("Push campaign scheduled and queued.");
-      } catch {
-        toast.success("Push campaign saved, but SMS queueing is unavailable right now.");
+          segment: campaignSegment,
+          scheduledFor: new Date(scheduledFor).toISOString(),
+        }),
+        triggerSmsViaApi({
+          subject,
+          message: variantA,
+          segment: campaignSegment,
+        }),
+      ]);
+
+      if (emailResult.status === "fulfilled" || smsResult.status === "fulfilled") {
+        try {
+          const analytics = await loadCommunicationAnalyticsViaApi();
+          setCommunicationAnalytics(analytics.analytics);
+        } catch {
+        }
+        toast.success("Push campaign scheduled and communications queued.");
+      } else {
+        toast.success("Push campaign saved, but communications queueing is unavailable right now.");
       }
     } catch {
       setState((prev) => ({
@@ -882,6 +925,22 @@ export default function AdminEngagementPage() {
             </div>
 
             <div className="mt-6 space-y-4">
+              <div className="grid gap-3 md:grid-cols-3">
+                <div className="rounded-xl border border-[#d8e8fb] bg-[#f3f9ff] p-3">
+                  <p className="text-xs text-gray-500">Email queued</p>
+                  <p className="mt-1 text-xl font-bold text-gray-900">{communicationAnalytics.byChannel.email ?? 0}</p>
+                </div>
+                <div className="rounded-xl border border-[#d8e8fb] bg-[#f3f9ff] p-3">
+                  <p className="text-xs text-gray-500">SMS queued</p>
+                  <p className="mt-1 text-xl font-bold text-gray-900">{communicationAnalytics.byChannel.sms ?? 0}</p>
+                </div>
+                <div className="rounded-xl border border-[#d8e8fb] bg-[#f3f9ff] p-3">
+                  <p className="text-xs text-gray-500">Read / delivered</p>
+                  <p className="mt-1 text-xl font-bold text-gray-900">
+                    {(communicationAnalytics.byStatus.read ?? 0) + (communicationAnalytics.byStatus.delivered ?? 0)}
+                  </p>
+                </div>
+              </div>
               {state.notificationCampaigns.map((campaign) => {
                 const campaignDelivery = campaign.sentCount ? (campaign.deliveredCount / campaign.sentCount) * 100 : 0;
                 const campaignOpen = campaign.sentCount ? (campaign.openedCount / campaign.sentCount) * 100 : 0;

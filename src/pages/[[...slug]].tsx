@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType } from "react";
+import dynamic from "next/dynamic";
 
 function LoadingShell() {
   return (
@@ -11,27 +11,15 @@ function LoadingShell() {
   );
 }
 
+const LegacySpaApp = dynamic(
+  () => import("../next/LegacySpaApp").then((mod) => mod.LegacySpaApp),
+  {
+    ssr: false,
+    loading: () => <LoadingShell />,
+  },
+);
+
 export default function CatchAllPage() {
-  const [LegacySpaApp, setLegacySpaApp] = useState<ComponentType | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-
-    import("../next/LegacySpaApp").then((mod) => {
-      if (alive) {
-        setLegacySpaApp(() => mod.LegacySpaApp);
-      }
-    });
-
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  if (!LegacySpaApp) {
-    return <LoadingShell />;
-  }
-
   return <LegacySpaApp />;
 }
 

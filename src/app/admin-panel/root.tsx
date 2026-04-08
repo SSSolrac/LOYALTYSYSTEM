@@ -3,8 +3,9 @@ import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { cn } from "../../components/ui/utils";
 import { supabase } from "../../utils/supabase/client";
-import { loadUserNotifications, type AppNotification } from "../lib/notifications";
+import type { AppNotification } from "../lib/notifications";
 import { brandTealSolidClass } from "../lib/ui-color-tokens";
+import { loadNotificationsViaApi, markNotificationReadViaApi } from "../lib/api";
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
 
@@ -24,10 +25,18 @@ export default function AdminRoot() {
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
 
+  const loadNotifications = async () => {
+    try {
+      const response = await loadNotificationsViaApi({ limit: 20 });
+      setNotifications(response.notifications.filter((item) => item.status !== "read"));
+    } catch {
+    }
+  };
+
 
 
   useEffect(() => {
-    loadUserNotifications().then(setNotifications).catch(() => {});
+    loadNotifications().catch(() => {});
 
     const channel = supabase
       .channel("admin-notifications")
@@ -35,7 +44,7 @@ export default function AdminRoot() {
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "notification_outbox" },
         () => {
-          loadUserNotifications().then(setNotifications).catch(() => {});
+          loadNotifications().catch(() => {});
         }
       )
       .subscribe();
@@ -44,6 +53,14 @@ export default function AdminRoot() {
       supabase.removeChannel(channel);
     };
   }, []);
+
+  const handleNotificationClick = async (notificationId: string) => {
+    try {
+      await markNotificationReadViaApi(notificationId);
+      setNotifications((prev) => prev.filter((item) => item.id !== notificationId));
+    } catch {
+    }
+  };
 
   useEffect(() => {
     let timeoutRef: ReturnType<typeof setTimeout>;
@@ -215,10 +232,15 @@ export default function AdminRoot() {
               ) : (
                 <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
                   {notifications.map((item) => (
-                    <div key={item.id} className="rounded-lg border border-gray-200 bg-white p-2">
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleNotificationClick(item.id)}
+                      className="block w-full rounded-lg border border-gray-200 bg-white p-2 text-left transition hover:border-[#c5d6ec] hover:bg-[#f7fbff]"
+                    >
                       <p className="text-sm font-semibold text-[#1A2B47]">{item.subject}</p>
                       <p className="text-xs text-gray-600 mt-1">{item.message}</p>
-                    </div>
+                    </button>
                   ))}
                 </div>
               )}

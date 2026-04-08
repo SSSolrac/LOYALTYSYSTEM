@@ -19,7 +19,7 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [loginRole, setLoginRole] = useState<'customer' | 'admin'>('admin');
+  const [loginRole, setLoginRole] = useState<'customer' | 'admin'>('customer');
   const normalizeEmail = (rawEmail: string) => rawEmail.trim().toLowerCase();
 
   const profileExistsForEmail = async (normalizedEmail: string) => {
@@ -226,7 +226,7 @@ export function LoginPage() {
                   )}
                   {loginRole === 'customer' && demoAuthEnabled && !forceDemoAuth && email && isDemoEmail(email) && (
                     <p className="mt-2 text-xs text-[#1A2B47]">
-                      Demo/test email detected and demo auth is enabled. Login will use local demo auth only.
+                      Demo/test email detected and demo auth is enabled. Existing demo accounts sign in locally, and seeded demo members can bootstrap a local session in development.
                     </p>
                   )}
                   {loginRole === 'customer' && !demoAuthEnabled && email && isDemoEmail(email) && (

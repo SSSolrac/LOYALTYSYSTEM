@@ -16,6 +16,8 @@ import { claimBirthdayReward, loadBirthdayRewardSettings, shouldAutoCreditBirthd
 import { loadMemberBadgeProgress } from "./promotions";
 
 type AnyRecord = Record<string, any>;
+let loyaltyTransactionIdCounter = 0;
+
 // Demo toggle for profile email edits:
 // Change this to `true` only if you want demo-only profile email edits that do not
 // update the real Supabase Auth login email.
@@ -55,6 +57,30 @@ function getTransactionNote(row: AnyRecord): string {
   return String(row.reason ?? row.description ?? "");
 }
 
+function nextLoyaltyTransactionId(): number {
+  loyaltyTransactionIdCounter = (loyaltyTransactionIdCounter + 1) % 100;
+  return Date.now() * 100 + loyaltyTransactionIdCounter;
+}
+
+function withTransactionId(payload: AnyRecord): AnyRecord {
+  const rawTransactionId = payload.transaction_id;
+  if (typeof rawTransactionId === "number" && Number.isSafeInteger(rawTransactionId) && rawTransactionId > 0) {
+    return { ...payload, transaction_id: rawTransactionId };
+  }
+
+  if (typeof rawTransactionId === "string" && /^\d+$/.test(rawTransactionId.trim())) {
+    const parsedTransactionId = Number(rawTransactionId.trim());
+    if (Number.isSafeInteger(parsedTransactionId) && parsedTransactionId > 0) {
+      return { ...payload, transaction_id: parsedTransactionId };
+    }
+  }
+
+  return {
+    ...payload,
+    transaction_id: nextLoyaltyTransactionId(),
+  };
+}
+
 function isMissingColumnError(error: unknown, table: string, column: string): boolean {
   const message = String(
     (error as { message?: unknown; details?: unknown; hint?: unknown })?.message ??
@@ -90,6 +116,7 @@ function isMissingRelationError(error: unknown, table: string): boolean {
 }
 
 async function insertLoyaltyTransaction(payload: AnyRecord): Promise<void> {
+  const payloadWithTransactionId = withTransactionId(payload);
   const attempts: AnyRecord[] = [];
   const seen = new Set<string>();
 
@@ -100,14 +127,14 @@ async function insertLoyaltyTransaction(payload: AnyRecord): Promise<void> {
     attempts.push(value);
   };
 
-  queueAttempt({ ...payload });
+  queueAttempt({ ...payloadWithTransactionId });
 
-  if ("reason" in payload) {
-    const { reason, ...rest } = payload;
+  if ("reason" in payloadWithTransactionId) {
+    const { reason, ...rest } = payloadWithTransactionId;
     queueAttempt({ ...rest, description: reason });
     queueAttempt(rest);
-  } else if ("description" in payload) {
-    const { description, ...rest } = payload;
+  } else if ("description" in payloadWithTransactionId) {
+    const { description, ...rest } = payloadWithTransactionId;
     queueAttempt({ ...rest, reason: description });
     queueAttempt(rest);
   }

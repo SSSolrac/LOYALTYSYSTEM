@@ -30,8 +30,6 @@ import {
   loadPromotionCampaigns,
   loadPartnerPerformance,
   loadRewardPartners,
-  queueCampaignNotifications,
-  savePromotionCampaign,
   saveRewardPartner,
   toggleRewardPartner,
   type CampaignPerformance,
@@ -39,6 +37,13 @@ import {
   type RewardPartner,
   type RewardPartnerPerformance,
 } from "../../lib/promotions";
+import {
+  loadActiveCampaignsViaApi,
+  loadPartnerDashboardViaApi,
+  publishCampaignViaApi,
+  saveCampaignViaApi,
+  triggerPartnerSettlementViaApi,
+} from "../../lib/api";
 
 function toInputDate(value: Date) {
   const year = value.getFullYear();
@@ -65,8 +70,31 @@ export default function AdminRewardsPage() {
   const [campaignPerformance, setCampaignPerformance] = useState<CampaignPerformance[]>([]);
   const [partners, setPartners] = useState<RewardPartner[]>([]);
   const [partnerPerformance, setPartnerPerformance] = useState<RewardPartnerPerformance[]>([]);
+  const [partnerDashboardRows, setPartnerDashboardRows] = useState<
+    Array<{
+      partner: {
+        id: string;
+        partnerCode: string;
+        partnerName: string;
+        description: string | null;
+        logoUrl: string | null;
+        conversionRate: number;
+        isActive: boolean;
+      };
+      totals: {
+        transactions: number;
+        pendingTransactions: number;
+        settledTransactions: number;
+        points: number;
+        grossAmount: number;
+        totalCommission: number;
+      };
+    }>
+  >([]);
   const [savingCampaign, setSavingCampaign] = useState(false);
   const [savingPartner, setSavingPartner] = useState(false);
+  const [publishingCampaignId, setPublishingCampaignId] = useState<string | null>(null);
+  const [settlingPartnerId, setSettlingPartnerId] = useState<string | null>(null);
   const [campaignWizardStep, setCampaignWizardStep] = useState<CampaignWizardStep>(1);
   const [campaignPerformanceTab, setCampaignPerformanceTab] = useState<CampaignPerformanceTab>("overview");
   const [selectedCampaignId, setSelectedCampaignId] = useState<string>("");
@@ -106,16 +134,18 @@ export default function AdminRewardsPage() {
   });
 
   const reload = async () => {
-    const [campaignRows, performanceRows, partnerRows, partnerPerfRows] = await Promise.all([
+    const [campaignRows, performanceRows, partnerRows, partnerPerfRows, partnerDashboardResponse] = await Promise.all([
       loadPromotionCampaigns(),
       loadCampaignPerformance(),
       loadRewardPartners(),
       loadPartnerPerformance(),
+      loadPartnerDashboardViaApi().catch(() => ({ ok: true as const, partners: [] })),
     ]);
     setCampaigns(campaignRows);
     setCampaignPerformance(performanceRows);
     setPartners(partnerRows);
     setPartnerPerformance(partnerPerfRows);
+    setPartnerDashboardRows(partnerDashboardResponse.partners);
   };
 
   useEffect(() => {
@@ -124,7 +154,25 @@ export default function AdminRewardsPage() {
       setCampaignPerformance([]);
       setPartners([]);
       setPartnerPerformance([]);
+      setPartnerDashboardRows([]);
     });
+  }, []);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      void loadActiveCampaignsViaApi()
+        .then((response) => {
+          setCampaigns((prev) =>
+            prev.map((campaign) => {
+              const active = response.campaigns.find((item) => item.id === campaign.id);
+              return active ? { ...campaign, ...active } : campaign;
+            })
+          );
+        })
+        .catch(() => undefined);
+    }, 30_000);
+
+    return () => window.clearInterval(interval);
   }, []);
 
   useEffect(() => {
@@ -201,35 +249,27 @@ export default function AdminRewardsPage() {
   );
 
   const partnerDashboardSummary = useMemo(() => {
-    const totals = partners.reduce(
-      (acc, partner) => {
-        const performance = partnerPerformance.find((row) => row.id === partner.id);
-        const pointsRedeemed = performance?.pointsRedeemed ?? 0;
-        const settlementValue = partner.conversionRate > 0 ? pointsRedeemed / partner.conversionRate : 0;
-        const estimatedCommission = settlementValue * 0.12;
-
-        acc.activePartners += partner.isActive ? 1 : 0;
-        acc.totalRedemptions += performance?.redemptionCount ?? 0;
-        acc.totalSettlementValue += settlementValue;
-        acc.totalCommission += estimatedCommission;
+    const totals = partnerDashboardRows.reduce(
+      (acc, row) => {
+        acc.activePartners += row.partner.isActive ? 1 : 0;
+        acc.totalRedemptions += row.totals.transactions;
+        acc.totalSettlementValue += row.totals.grossAmount;
+        acc.totalCommission += row.totals.totalCommission;
         return acc;
       },
       { activePartners: 0, totalRedemptions: 0, totalSettlementValue: 0, totalCommission: 0 }
     );
 
-    const topPartner = [...partners]
-      .map((partner) => {
-        const performance = partnerPerformance.find((row) => row.id === partner.id);
-        return {
-          name: partner.partnerName,
-          pointsRedeemed: performance?.pointsRedeemed ?? 0,
-          redemptions: performance?.redemptionCount ?? 0,
-        };
-      })
+    const topPartner = [...partnerDashboardRows]
+      .map((row) => ({
+        name: row.partner.partnerName,
+        pointsRedeemed: row.totals.points,
+        redemptions: row.totals.transactions,
+      }))
       .sort((left, right) => right.pointsRedeemed - left.pointsRedeemed)[0] ?? null;
 
     return { ...totals, topPartner };
-  }, [partnerPerformance, partners]);
+  }, [partnerDashboardRows]);
   const selectedCampaign = useMemo(
     () => campaigns.find((campaign) => String(campaign.id) === selectedCampaignId) ?? campaigns[0] ?? null,
     [campaigns, selectedCampaignId]
@@ -281,11 +321,12 @@ export default function AdminRewardsPage() {
     }
     try {
       setSavingCampaign(true);
-      const saved = await savePromotionCampaign({
+      const response = await saveCampaignViaApi({
         campaignCode: campaignForm.campaignCode,
         campaignName: campaignForm.campaignName,
         description: campaignForm.description,
         campaignType: campaignForm.campaignType,
+        status: "scheduled",
         multiplier: Number(campaignForm.multiplier || 1),
         minimumPurchaseAmount: Number(campaignForm.minimumPurchaseAmount || 0),
         bonusPoints: Number(campaignForm.bonusPoints || 0),
@@ -300,13 +341,26 @@ export default function AdminRewardsPage() {
         countdownLabel: campaignForm.countdownLabel || null,
         pushNotificationEnabled: campaignForm.pushNotificationEnabled,
       });
-      if (campaignForm.pushNotificationEnabled) await queueCampaignNotifications(saved.id).catch(() => 0);
+      setSelectedCampaignId(response.campaign.id);
       await reload();
       toast.success("Campaign saved.");
     } catch (saveError) {
       toast.error(saveError instanceof Error ? saveError.message : "Unable to save campaign.");
     } finally {
       setSavingCampaign(false);
+    }
+  };
+
+  const handlePublishCampaign = async (campaignId: string, queueNotifications = false) => {
+    try {
+      setPublishingCampaignId(campaignId);
+      await publishCampaignViaApi(campaignId, queueNotifications);
+      await reload();
+      toast.success("Campaign published.");
+    } catch (publishError) {
+      toast.error(publishError instanceof Error ? publishError.message : "Unable to publish campaign.");
+    } finally {
+      setPublishingCampaignId(null);
     }
   };
 
@@ -332,6 +386,20 @@ export default function AdminRewardsPage() {
       toast.error(saveError instanceof Error ? saveError.message : "Unable to save partner.");
     } finally {
       setSavingPartner(false);
+    }
+  };
+
+  const handleSettlePartner = async (partnerId: string) => {
+    try {
+      setSettlingPartnerId(partnerId);
+      const response = await triggerPartnerSettlementViaApi(partnerId);
+      await reload();
+      window.open(`/api/partners/settlements/${response.settlement.id}/pdf`, "_blank", "noopener,noreferrer");
+      toast.success("Settlement created.");
+    } catch (settlementError) {
+      toast.error(settlementError instanceof Error ? settlementError.message : "Unable to create settlement.");
+    } finally {
+      setSettlingPartnerId(null);
     }
   };
 
@@ -526,7 +594,19 @@ export default function AdminRewardsPage() {
                 <Button type="button" variant="outline" onClick={() => setCampaignWizardStep((prev) => (prev > 1 ? ((prev - 1) as CampaignWizardStep) : prev))}>Back</Button>
                 <Button type="button" variant="outline" onClick={() => setCampaignWizardStep((prev) => (prev < 3 ? ((prev + 1) as CampaignWizardStep) : prev))}>Next</Button>
               </div>
-              <Button className={adminDarkButtonClass} onClick={handleSaveCampaign} disabled={savingCampaign}>{savingCampaign ? "Saving..." : "Save Campaign"}</Button>
+              <div className="flex flex-wrap gap-2">
+                <Button className={adminDarkButtonClass} onClick={handleSaveCampaign} disabled={savingCampaign}>{savingCampaign ? "Saving..." : "Save Campaign"}</Button>
+                {selectedCampaignId ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => handlePublishCampaign(selectedCampaignId, Boolean(campaignForm.pushNotificationEnabled))}
+                    disabled={publishingCampaignId === selectedCampaignId}
+                  >
+                    {publishingCampaignId === selectedCampaignId ? "Publishing..." : "Publish Selected"}
+                  </Button>
+                ) : null}
+              </div>
             </div>
           </Card>
 
@@ -572,16 +652,28 @@ export default function AdminRewardsPage() {
                       <td className="px-3 py-4 text-sm font-semibold text-[#5d3fd3]">{redemptionRate.toFixed(1)}%</td>
                       <td className="px-3 py-4 text-sm font-semibold text-[#0b7f88]">{roi.toFixed(1)}%</td>
                       <td className="px-3 py-4">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedCampaignId(String(campaign.id));
-                            setCampaignPerformanceTab("overview");
-                          }}
-                          className="rounded-[12px] border border-[#dbe8f6] bg-white px-4 py-2 text-sm font-medium text-[#10213a] transition hover:border-[#0f8b92] hover:bg-[#0f8b92] hover:text-white"
-                        >
-                          View Performance
-                        </button>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedCampaignId(String(campaign.id));
+                              setCampaignPerformanceTab("overview");
+                            }}
+                            className="rounded-[12px] border border-[#dbe8f6] bg-white px-4 py-2 text-sm font-medium text-[#10213a] transition hover:border-[#0f8b92] hover:bg-[#0f8b92] hover:text-white"
+                          >
+                            View Performance
+                          </button>
+                          {campaign.status !== "active" ? (
+                            <button
+                              type="button"
+                              onClick={() => handlePublishCampaign(campaign.id, Boolean(campaign.pushNotificationEnabled))}
+                              disabled={publishingCampaignId === campaign.id}
+                              className="rounded-[12px] border border-[#dbe8f6] bg-white px-4 py-2 text-sm font-medium text-[#10213a] transition hover:border-[#172845] hover:bg-[#172845] hover:text-white disabled:opacity-60"
+                            >
+                              {publishingCampaignId === campaign.id ? "Publishing..." : "Publish"}
+                            </button>
+                          ) : null}
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -734,10 +826,10 @@ export default function AdminRewardsPage() {
           <div className="grid gap-4 lg:grid-cols-2">
             {partners.map((partner) => {
               const performance = partnerPerformance.find((row) => row.id === partner.id);
+              const dashboardRow = partnerDashboardRows.find((row) => row.partner.id === partner.id);
               const linkedRewards = rewardsByPartner.get(partner.id) || [];
-              const pointsRedeemed = performance?.pointsRedeemed ?? 0;
-              const estimatedSettlement = partner.conversionRate > 0 ? pointsRedeemed / partner.conversionRate : 0;
-              const estimatedCommission = estimatedSettlement * 0.12;
+              const estimatedSettlement = dashboardRow?.totals.grossAmount ?? 0;
+              const estimatedCommission = dashboardRow?.totals.totalCommission ?? 0;
               return (
                 <Card key={partner.id} className={adminPanelSoftClass}>
                   <div className="flex items-start justify-between gap-3">
@@ -747,22 +839,31 @@ export default function AdminRewardsPage() {
                   <p className="mt-3 text-sm text-gray-600">{partner.description || "No description provided."}</p>
                   <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
                     <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(0)} p-3`}><p className="text-gray-500">Rewards Linked</p><p className="mt-1 text-lg font-semibold text-gray-900">{performance?.rewardsCount ?? linkedRewards.length}</p></div>
-                    <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(1)} p-3`}><p className="text-gray-500">Redemptions</p><p className="mt-1 text-lg font-semibold text-gray-900">{performance?.redemptionCount ?? 0}</p></div>
-                    <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(3)} p-3`}><p className="text-gray-500">Unique Redeemers</p><p className="mt-1 text-lg font-semibold text-gray-900">{performance?.uniqueRedeemers ?? 0}</p></div>
-                    <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(2)} p-3`}><p className="text-gray-500">Points Redeemed</p><p className="mt-1 text-lg font-semibold text-gray-900">{performance?.pointsRedeemed ?? 0}</p></div>
+                    <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(1)} p-3`}><p className="text-gray-500">Partner Transactions</p><p className="mt-1 text-lg font-semibold text-gray-900">{dashboardRow?.totals.transactions ?? 0}</p></div>
+                    <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(3)} p-3`}><p className="text-gray-500">Pending Settlement</p><p className="mt-1 text-lg font-semibold text-gray-900">{dashboardRow?.totals.pendingTransactions ?? 0}</p></div>
+                    <div className={`${adminMetricPanelClass} ${adminMetricVariantClass(2)} p-3`}><p className="text-gray-500">Points Recorded</p><p className="mt-1 text-lg font-semibold text-gray-900">{dashboardRow?.totals.points ?? performance?.pointsRedeemed ?? 0}</p></div>
                   </div>
                   <div className="mt-4 grid gap-3 md:grid-cols-2">
                     <div className="rounded-2xl border border-[#dbe8f6] bg-white px-4 py-3">
-                      <p className="text-xs uppercase tracking-[0.18em] text-[#5f6f86]">Estimated Settlement</p>
+                      <p className="text-xs uppercase tracking-[0.18em] text-[#5f6f86]">Settlement Value</p>
                       <p className="mt-2 text-lg font-semibold text-[#1A2B47]">PHP {estimatedSettlement.toFixed(0)}</p>
                     </div>
                     <div className="rounded-2xl border border-[#dbe8f6] bg-white px-4 py-3">
-                      <p className="text-xs uppercase tracking-[0.18em] text-[#5f6f86]">Estimated Commission</p>
+                      <p className="text-xs uppercase tracking-[0.18em] text-[#5f6f86]">Commission</p>
                       <p className="mt-2 text-lg font-semibold text-[#1A2B47]">PHP {estimatedCommission.toFixed(0)}</p>
                     </div>
                   </div>
                   <div className="mt-4 flex flex-wrap gap-2">{linkedRewards.map((reward) => <Badge key={reward.reward_id} variant="outline">{reward.name}</Badge>)}{linkedRewards.length === 0 ? <span className="text-xs text-gray-500">No linked rewards yet.</span> : null}</div>
-                  <div className="mt-4"><Button variant="outline" onClick={() => toggleRewardPartner(partner.id, !partner.isActive).then(async () => { await reload(); await refetch(); }).catch((toggleError) => toast.error(toggleError instanceof Error ? toggleError.message : "Unable to update partner."))}>{partner.isActive ? "Disable Partner" : "Enable Partner"}</Button></div>
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    <Button variant="outline" onClick={() => toggleRewardPartner(partner.id, !partner.isActive).then(async () => { await reload(); await refetch(); }).catch((toggleError) => toast.error(toggleError instanceof Error ? toggleError.message : "Unable to update partner."))}>{partner.isActive ? "Disable Partner" : "Enable Partner"}</Button>
+                    <Button
+                      variant="outline"
+                      onClick={() => handleSettlePartner(partner.id)}
+                      disabled={settlingPartnerId === partner.id || (dashboardRow?.totals.pendingTransactions ?? 0) === 0}
+                    >
+                      {settlingPartnerId === partner.id ? "Settling..." : "Settle & Download PDF"}
+                    </Button>
+                  </div>
                 </Card>
               );
             })}

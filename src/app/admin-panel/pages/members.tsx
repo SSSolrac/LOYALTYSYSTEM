@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useAdminData } from "../hooks/use-admin-data";
 import { MemberLookup } from "../../../components/member-lookup";
-import { awardMemberPoints } from "../../lib/loyalty-supabase";
 import { toast } from "sonner";
 import { Button } from "../../../components/ui/button";
 import {
@@ -27,6 +26,7 @@ import {
   updateCustomSegment,
   assignMembersToSegment,
 } from "../../lib/member-lifecycle";
+import { awardPointsViaApi, previewSegmentViaApi, saveSegmentViaApi } from "../../lib/api";
 import {
   adminDangerOutlineButtonClass,
   adminDarkButtonClass,
@@ -50,6 +50,13 @@ const builderOperatorOptions: Record<string, string[]> = {
   Tier: ["is", "is not"],
   "Last Activity": ["is within", "is older than"],
   "Points Balance": ["is", "is above", "is below"],
+};
+
+type BuilderCondition = {
+  id: string;
+  field: "Tier" | "Last Activity" | "Points Balance";
+  operator: string;
+  value: string;
 };
 
 function formatBuilderChip(field: string, operator: string, value: string) {
@@ -81,7 +88,8 @@ export default function AdminMembersPage() {
   const [builderLogicMode, setBuilderLogicMode] = useState<"AND" | "OR">("AND");
   const [livePreviewCount, setLivePreviewCount] = useState(1);
   const [lastRecalculated, setLastRecalculated] = useState(() => new Date().toLocaleString());
-  const [builderConditions, setBuilderConditions] = useState([
+  const [savingBuilder, setSavingBuilder] = useState(false);
+  const [builderConditions, setBuilderConditions] = useState<BuilderCondition[]>([
     { id: "tier", field: "Tier", operator: "is", value: "Gold" },
     { id: "activity", field: "Last Activity", operator: "is within", value: "30" },
   ]);
@@ -107,9 +115,32 @@ export default function AdminMembersPage() {
   }, []);
 
   useEffect(() => {
+    const validConditions = builderConditions
+      .map((condition) => ({
+        ...condition,
+        value: condition.value.trim(),
+      }))
+      .filter((condition) => condition.value);
+
     const handle = window.setTimeout(() => {
-      setLivePreviewCount(builderLogicMode === "AND" ? 1 : 3);
-      setLastRecalculated(new Date().toLocaleString());
+      if (validConditions.length === 0) {
+        setLivePreviewCount(0);
+        setLastRecalculated(new Date().toLocaleString());
+        return;
+      }
+
+      void previewSegmentViaApi({
+        logicMode: builderLogicMode,
+        conditions: validConditions,
+      })
+        .then((response) => {
+          setLivePreviewCount(response.preview.count);
+          setLastRecalculated(new Date().toLocaleString());
+        })
+        .catch(() => {
+          setLivePreviewCount(0);
+          setLastRecalculated(new Date().toLocaleString());
+        });
     }, 350);
 
     return () => window.clearTimeout(handle);
@@ -138,7 +169,7 @@ export default function AdminMembersPage() {
 
     try {
       setAwardingMember(manualAwardMember.member_number);
-      await awardMemberPoints({
+      await awardPointsViaApi({
         memberIdentifier: manualAwardMember.member_number,
         points,
         transactionType: "MANUAL_AWARD",
@@ -344,6 +375,43 @@ export default function AdminMembersPage() {
       }))
     );
     toast.success("Segment list exported.");
+  };
+
+  const handleSaveBuilderSegment = async () => {
+    const normalizedName = builderSegmentName.trim();
+    if (!normalizedName) {
+      toast.error("Segment name is required.");
+      return;
+    }
+
+    const validConditions = builderConditions
+      .map((condition) => ({
+        ...condition,
+        value: condition.value.trim(),
+      }))
+      .filter((condition) => condition.value);
+
+    if (validConditions.length === 0) {
+      toast.error("Add at least one valid segment condition.");
+      return;
+    }
+
+    try {
+      setSavingBuilder(true);
+      const response = await saveSegmentViaApi({
+        name: normalizedName,
+        description: builderDescription,
+        logicMode: builderLogicMode,
+        conditions: validConditions,
+      });
+      setLivePreviewCount(response.preview?.count ?? livePreviewCount);
+      await loadManualSegments();
+      toast.success("Builder segment saved.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to save builder segment.");
+    } finally {
+      setSavingBuilder(false);
+    }
   };
 
   if (loading) return <p className="text-base text-gray-700">Loading members...</p>;
@@ -606,7 +674,7 @@ export default function AdminMembersPage() {
                                 item.id === condition.id
                                   ? {
                                       ...item,
-                                      field: e.target.value,
+                                      field: e.target.value as BuilderCondition["field"],
                                       operator: builderOperatorOptions[e.target.value]?.[0] ?? item.operator,
                                     }
                                   : item
@@ -679,7 +747,7 @@ export default function AdminMembersPage() {
                   onClick={() =>
                     setBuilderConditions((prev) => [
                       ...prev,
-                      { id: `condition-${Date.now()}`, field: "Points Balance", operator: "includes", value: "Bronze" },
+                      { id: `condition-${Date.now()}`, field: "Points Balance", operator: "is above", value: "100" },
                     ])
                   }
                 >
@@ -688,9 +756,10 @@ export default function AdminMembersPage() {
                 <Button
                   type="button"
                   className="h-12 rounded-[18px] bg-[#0f8b92] px-6 text-sm font-semibold text-white shadow-[0_10px_24px_rgba(15,139,146,0.22)] transition hover:bg-[#0c7c82] disabled:cursor-not-allowed disabled:opacity-60"
-                  disabled={duplicateBuilderName}
+                  disabled={duplicateBuilderName || savingBuilder}
+                  onClick={handleSaveBuilderSegment}
                 >
-                  Save Builder Segment
+                  {savingBuilder ? "Saving..." : "Save Builder Segment"}
                 </Button>
               </div>
             </div>

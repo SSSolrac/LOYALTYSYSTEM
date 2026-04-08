@@ -7,7 +7,8 @@ import { ThemeInitializer } from "../../components/theme-initializer";
 import { Toaster } from "../../components/ui/sonner";
 import type { AppOutletContext } from "../types/app-context";
 import { loadMemberSnapshot } from "../lib/loyalty-supabase";
-import { loadUserNotifications, type AppNotification } from "../lib/notifications";
+import type { AppNotification } from "../lib/notifications";
+import { loadNotificationsViaApi, markNotificationReadViaApi } from "../lib/api";
 
 import { supabase } from "../../utils/supabase/client";
 import { clearStoredAuth, touchStoredCustomerSession } from "../auth/auth";
@@ -88,9 +89,21 @@ export default function Root() {
     }
   }, []);
 
+  const loadNotifications = useCallback(async () => {
+    try {
+      const response = await loadNotificationsViaApi({
+        memberId: userRef.current.memberId || undefined,
+        email: userRef.current.email || undefined,
+        limit: 20,
+      });
+      setNotifications(response.notifications.filter((item) => item.status !== "read"));
+    } catch {
+    }
+  }, []);
+
   useEffect(() => {
     refreshUser().catch(() => {});
-    loadUserNotifications().then(setNotifications).catch(() => {});
+    loadNotifications().catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -101,7 +114,7 @@ export default function Root() {
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "notification_outbox" },
         () => {
-          loadUserNotifications().then(setNotifications).catch(() => {});
+          loadNotifications().catch(() => {});
         }
       )
       .subscribe();
@@ -128,7 +141,15 @@ export default function Root() {
       supabase.removeChannel(notificationChannel);
       supabase.removeChannel(memberChannel);
     };
-  }, [refreshUser]);
+  }, [loadNotifications, refreshUser]);
+
+  const handleNotificationClick = async (notificationId: string) => {
+    try {
+      await markNotificationReadViaApi(notificationId);
+      setNotifications((prev) => prev.filter((item) => item.id !== notificationId));
+    } catch {
+    }
+  };
 
   useEffect(() => {
     const fromTransactions = deriveCompletedTaskIds(user);
@@ -196,11 +217,16 @@ export default function Root() {
           </div> : null}
 
           {notifications.map((item) => (
-            <div key={item.id} className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => handleNotificationClick(item.id)}
+              className="block w-full rounded-lg border border-gray-200 bg-gray-50 p-3 text-left transition hover:border-[#c5d6ec] hover:bg-[#f7fbff]"
+            >
               <p className="text-sm font-semibold text-[#1A2B47]">{item.subject}</p>
               <p className="text-xs text-gray-600 mt-1">{item.message}</p>
               <p className="text-[11px] text-gray-500 mt-1">{new Date(item.createdAt).toLocaleString()}</p>
-            </div>
+            </button>
           ))}
         </div>
       ) : (
